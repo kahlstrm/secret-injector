@@ -1,4 +1,4 @@
-.PHONY: help test coverage coverhtml lint build tidy fmt vet tools itest itest-v release-dry-run verify-release-artifacts
+.PHONY: help test coverage coverhtml lint build tidy fmt vet itest itest-v release-dry-run verify-release-artifacts
 
 # Enforce static builds/tests by default
 export CGO_ENABLED=0
@@ -61,7 +61,7 @@ vet:
 tidy:
 	go mod tidy
 
-build: fmt vet
+build: vet
 	@mkdir -p $(BIN_DIR)
 	go build -tags=$(TAGS) -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/$(BIN_NAME) $(CMD_DIR)
 	@echo "Built $(BIN_DIR)/$(BIN_NAME)"
