@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -681,6 +683,50 @@ func TestFetchCmd_OptionalMissingSecretWarns(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "PRESENT=value\n", stdout)
 	assert.Equal(t, "warning: optional secret not found for env \"ABSENT\" (source \"fake\", ref \"/remote/absent\")\n", stderr)
+}
+
+// failingWriter rejects every write, like a full device, and counts the attempts.
+type failingWriter struct {
+	err    error
+	writes int
+}
+
+func (w *failingWriter) Write([]byte) (int, error) {
+	w.writes++
+	return 0, w.err
+}
+
+// Output that cannot be written must fail the command in every format, at the
+// first failed write, not leave a caller with a zero exit status and partial or
+// no values.
+func TestFetchCmd_WriteErrorFails(t *testing.T) {
+	errWrite := errors.New("no space left on device")
+	// Two values, so a writer that carried on after the first failure would
+	// show as a second attempt.
+	const configJSON = `{"secrets":{` +
+		`"X":{"source":"fake","ref":"/remote/x"},` +
+		`"Y":{"source":"fake","ref":"/remote/y"}}}`
+
+	for _, format := range []string{"env", "export", "json"} {
+		t.Run(format, func(t *testing.T) {
+			provider := &fakeProvider{source: "fake", resolver: &fakeResolver{
+				values: map[string]string{"/remote/x": "one", "/remote/y": "two"},
+			}}
+			out := &failingWriter{err: errWrite}
+			root := &cli.Command{
+				Commands:  []*cli.Command{newFakeFetchCmd(provider)},
+				Writer:    out,
+				ErrWriter: io.Discard,
+			}
+
+			err := root.Run(context.Background(), []string{
+				"app", "fetch", "--config", configJSON, "--format=" + format,
+			})
+
+			require.ErrorIs(t, err, errWrite)
+			assert.Equal(t, 1, out.writes, "output should stop at the first failed write")
+		})
+	}
 }
 
 func TestFetchCmd_UnknownFormatSkipsResolution(t *testing.T) {

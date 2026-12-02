@@ -125,19 +125,22 @@ func valueWriter(format string) (func(io.Writer, map[string]string) error, error
 	}
 }
 
-// writeEnv prints raw KEY=VALUE lines, sorted by key. Write errors are ignored.
+// writeEnv prints raw KEY=VALUE lines, sorted by key.
 func writeEnv(w io.Writer, values map[string]string) error {
 	for _, k := range slices.Sorted(maps.Keys(values)) {
-		fmt.Fprintf(w, "%s=%s\n", k, values[k])
+		if _, err := fmt.Fprintf(w, "%s=%s\n", k, values[k]); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
-// writeExport prints POSIX shell export statements, sorted by key. Write errors
-// are ignored.
+// writeExport prints POSIX shell export statements, sorted by key.
 func writeExport(w io.Writer, values map[string]string) error {
 	for _, k := range slices.Sorted(maps.Keys(values)) {
-		fmt.Fprintf(w, "export %s=%s\n", k, shellQuote(values[k]))
+		if _, err := fmt.Fprintf(w, "export %s=%s\n", k, shellQuote(values[k])); err != nil {
+			return err
+		}
 	}
 	return nil
 }
