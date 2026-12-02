@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+
 	awsconfig "github.com/kahlstrm/secret-injector/internal/aws/config"
 	awssecretsmanager "github.com/kahlstrm/secret-injector/internal/aws/secretsmanager"
 	awsssm "github.com/kahlstrm/secret-injector/internal/aws/ssm"

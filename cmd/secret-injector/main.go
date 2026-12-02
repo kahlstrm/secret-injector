@@ -13,9 +13,10 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/urfave/cli/v3"
+
 	"github.com/kahlstrm/secret-injector/pkg/config"
 	"github.com/kahlstrm/secret-injector/pkg/loader"
-	"github.com/urfave/cli/v3"
 )
 
 const defaultConfigFile = "secret-injector.yaml"

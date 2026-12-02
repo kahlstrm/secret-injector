@@ -10,9 +10,10 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awssecretsmanager "github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 	smtypes "github.com/aws/aws-sdk-go-v2/service/secretsmanager/types"
+	"github.com/stretchr/testify/require"
+
 	"github.com/kahlstrm/secret-injector/internal/testutil"
 	"github.com/kahlstrm/secret-injector/internal/testutil/resolvercontract"
-	"github.com/stretchr/testify/require"
 )
 
 type batchFailingClient struct {

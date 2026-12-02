@@ -48,3 +48,8 @@ formatters:
   enable:
     - gofmt
     - goimports
+  settings:
+    goimports:
+      # Keep this module's packages in their own import group, after third-party ones.
+      local-prefixes:
+        - github.com/kahlstrm/secret-injector

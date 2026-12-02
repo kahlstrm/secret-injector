@@ -12,6 +12,7 @@ import (
 	awssecretsmanager "github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 	smtypes "github.com/aws/aws-sdk-go-v2/service/secretsmanager/types"
 	"github.com/aws/smithy-go"
+
 	"github.com/kahlstrm/secret-injector/pkg/util/uniq"
 )
 

@@ -7,10 +7,11 @@ import (
 	"os"
 	"testing"
 
-	"github.com/kahlstrm/secret-injector/pkg/loader"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/urfave/cli/v3"
+
+	"github.com/kahlstrm/secret-injector/pkg/loader"
 )
 
 // variantSources lists the sources this build links, sorted as the registry
