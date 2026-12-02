@@ -3,39 +3,28 @@ package loader
 import (
 	"context"
 	"fmt"
+	"maps"
+	"reflect"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
-	awsconfig "github.com/kahlstrm/secret-injector/internal/aws/config"
-	awssecretsmanager "github.com/kahlstrm/secret-injector/internal/aws/secretsmanager"
-	awsssm "github.com/kahlstrm/secret-injector/internal/aws/ssm"
+	cfgpkg "github.com/kahlstrm/secret-injector/pkg/config"
 )
 
-// AWSOptions configures AWS resolution for the built-in providers.
-// It mirrors the internal AWS options so the two convert directly.
-type AWSOptions struct {
-	Profile string
-	Region  string
+type envBinding struct {
+	env      string
+	optional bool
 }
 
-// GCPOptions configures Google Secret Manager resolution. The provider is linked
-// only into builds with the gcp tag; other builds ignore these options. It
-// mirrors the internal Secret Manager options so the two convert directly.
-type GCPOptions struct {
-	// Project qualifies bare secret refs. Full resource names ignore it.
-	Project string
-	// CredentialsFile overrides Application Default Credentials discovery.
-	CredentialsFile string
-}
+// Registry lazily builds resolvers for the providers it contains.
+type Registry struct {
+	onWarning WarningHandler
 
-// ErrAWSRegionRequired indicates that configured AWS resolution has no region.
-var ErrAWSRegionRequired = awsconfig.ErrRegionRequired
-
-// DefaultOptions configures the built-in providers.
-type DefaultOptions struct {
-	AWS AWSOptions
-	GCP GCPOptions
+	mu        sync.Mutex
+	providers map[string]Provider
+	resolvers map[string]Resolver
 }
 
 // New creates a registry from the provided providers.
@@ -55,59 +44,92 @@ func New(onWarning WarningHandler, providers ...Provider) *Registry {
 	return r
 }
 
-// Default creates a registry containing the built-in providers plus any extras.
-// Extras replace built-ins when they use the same source.
-func Default(onWarning WarningHandler, extra ...Provider) *Registry {
-	return DefaultWithOptions(onWarning, DefaultOptions{}, extra...)
-}
+// No Close: every backend's client is HTTP, holding no connection pool or
+// goroutines, so a discarded registry leaks nothing.
 
-// DefaultWithOptions creates a configured registry containing the built-in
-// providers plus any extras.
-func DefaultWithOptions(onWarning WarningHandler, options DefaultOptions, extra ...Provider) *Registry {
-	providers := defaultProviders(func(ctx context.Context) (aws.Config, error) {
-		return awsconfig.Load(ctx, awsconfig.Options(options.AWS))
-	}, options.GCP)
-	providers = append(providers, extra...)
-	return New(onWarning, providers...)
-}
-
-type providerFunc struct {
-	source string
-	build  func(context.Context, WarningHandler) (Resolver, error)
-}
-
-func (p providerFunc) Source() string { return p.source }
-
-func (p providerFunc) Build(ctx context.Context, onWarning WarningHandler) (Resolver, error) {
-	return p.build(ctx, onWarning)
-}
-
-func defaultProviders(loadAWSConfig func(context.Context) (aws.Config, error), gcp GCPOptions) []Provider {
-	sharedAWSConfig := awsconfig.NewLoader(loadAWSConfig)
-
-	providers := []Provider{
-		providerFunc{
-			source: "aws_ssm",
-			build: func(ctx context.Context, onWarning WarningHandler) (Resolver, error) {
-				cfg, err := sharedAWSConfig.Load(ctx)
-				if err != nil {
-					return nil, err
-				}
-				return awsssm.NewResolverFromAWSConfig(cfg, onWarning), nil
-			},
-		},
-		providerFunc{
-			source: "aws_secretsmanager",
-			build: func(ctx context.Context, onWarning WarningHandler) (Resolver, error) {
-				cfg, err := sharedAWSConfig.Load(ctx)
-				if err != nil {
-					return nil, err
-				}
-				return awssecretsmanager.NewResolverFromAWSConfig(cfg, onWarning), nil
-			},
-		},
+// Validate checks whether cfg references only sources that exist in the registry.
+func (r *Registry) Validate(cfg cfgpkg.Config) error {
+	for _, entry := range cfg.Secrets {
+		if !r.hasSource(entry.Source) {
+			return fmt.Errorf("%w: %s", ErrUnknownSource, entry.Source)
+		}
 	}
-	return append(providers, gcpProviders(gcp)...)
+	return nil
+}
+
+// ResolveAll loads all secrets from cfg using resolvers built from the registry's providers.
+// Returns a map of env var name -> secret value.
+func (r *Registry) ResolveAll(ctx context.Context, cfg cfgpkg.Config) (map[string]string, error) {
+	bySource, err := r.groupBySource(cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	out := make(map[string]string, len(cfg.Secrets))
+	var missingRequired []string
+
+	for source, bindingsByRef := range bySource {
+		resolver, err := r.resolverForSource(ctx, source)
+		if err != nil {
+			return nil, err
+		}
+
+		values, err := resolver.Resolve(ctx, slices.Collect(maps.Keys(bindingsByRef)))
+		if err != nil {
+			return nil, fmt.Errorf("source %q: %w", source, err)
+		}
+
+		for ref, bindings := range bindingsByRef {
+			if val, ok := values[ref]; ok {
+				for _, binding := range bindings {
+					out[binding.env] = val
+				}
+				continue
+			}
+			missingRequired = append(missingRequired, r.reportMissing(ctx, source, ref, bindings)...)
+		}
+	}
+
+	if len(missingRequired) > 0 {
+		sort.Strings(missingRequired)
+		return nil, fmt.Errorf("missing required secrets: %s", strings.Join(missingRequired, ", "))
+	}
+
+	return out, nil
+}
+
+// groupBySource maps each source to its refs and the env vars bound to each
+// ref, so a ref is requested once however many variables use it.
+func (r *Registry) groupBySource(cfg cfgpkg.Config) (map[string]map[string][]envBinding, error) {
+	bySource := make(map[string]map[string][]envBinding)
+	for env, entry := range cfg.Secrets {
+		if !r.hasSource(entry.Source) {
+			return nil, fmt.Errorf("%w: %s", ErrUnknownSource, entry.Source)
+		}
+		bindingsByRef, ok := bySource[entry.Source]
+		if !ok {
+			bindingsByRef = make(map[string][]envBinding)
+			bySource[entry.Source] = bindingsByRef
+		}
+		bindingsByRef[entry.Ref] = append(bindingsByRef[entry.Ref], envBinding{env: env, optional: entry.Optional})
+	}
+	return bySource, nil
+}
+
+// reportMissing warns about each optional binding of a ref that was not found
+// and returns a description of each required one.
+func (r *Registry) reportMissing(ctx context.Context, source, ref string, bindings []envBinding) []string {
+	var required []string
+	for _, binding := range bindings {
+		if !binding.optional {
+			required = append(required, fmt.Sprintf("env %q (source %q, ref %q)", binding.env, source, ref))
+			continue
+		}
+		if r.onWarning != nil {
+			r.onWarning(ctx, fmt.Sprintf("optional secret not found for env %q (source %q, ref %q)", binding.env, source, ref))
+		}
+	}
+	return required
 }
 
 // ValidateSource reports whether the registry can resolve the given source.
@@ -145,5 +167,55 @@ func (r *Registry) Sources() []string {
 	return sources
 }
 
-// No Close: every backend's client is HTTP, holding no connection pool or
-// goroutines, so a discarded registry leaks nothing.
+func (r *Registry) hasSource(source string) bool {
+	if r == nil {
+		return false
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, ok := r.providers[source]
+	return ok
+}
+
+func (r *Registry) resolverForSource(ctx context.Context, source string) (Resolver, error) {
+	if r == nil {
+		return nil, fmt.Errorf("%w: %s", ErrUnknownSource, source)
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if resolver, ok := r.resolvers[source]; ok {
+		return resolver, nil
+	}
+
+	provider, ok := r.providers[source]
+	if !ok {
+		return nil, fmt.Errorf("%w: %s", ErrUnknownSource, source)
+	}
+
+	resolver, err := provider.Build(ctx, r.onWarning)
+	if err != nil {
+		return nil, err
+	}
+	if isNilResolver(resolver) {
+		return nil, fmt.Errorf("provider %q returned a nil resolver", source)
+	}
+
+	r.resolvers[source] = resolver
+	return resolver, nil
+}
+
+func isNilResolver(resolver Resolver) bool {
+	if resolver == nil {
+		return true
+	}
+	v := reflect.ValueOf(resolver)
+	switch v.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
+		return v.IsNil()
+	default:
+		return false
+	}
+}

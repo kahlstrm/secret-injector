@@ -3,17 +3,172 @@ package loader
 import (
 	"context"
 	"errors"
-	"os"
 	"testing"
-	"time"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/kahlstrm/secret-injector/internal/testutil"
 	cfgpkg "github.com/kahlstrm/secret-injector/pkg/config"
 )
+
+type fakeResolver struct {
+	result       map[string]string
+	err          error
+	resolvedArgs [][]string
+	resolveFn    func(context.Context, []string) (map[string]string, error)
+}
+
+func (f *fakeResolver) Resolve(ctx context.Context, refs []string) (map[string]string, error) {
+	cp := append([]string(nil), refs...)
+	f.resolvedArgs = append(f.resolvedArgs, cp)
+	if f.resolveFn != nil {
+		return f.resolveFn(ctx, refs)
+	}
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.result, nil
+}
+
+type fakeProvider struct {
+	source     string
+	resolver   Resolver
+	buildCount int
+	buildFn    func(context.Context, WarningHandler) (Resolver, error)
+}
+
+func (f *fakeProvider) Source() string { return f.source }
+
+func (f *fakeProvider) Build(ctx context.Context, onWarning WarningHandler) (Resolver, error) {
+	f.buildCount++
+	if f.buildFn != nil {
+		return f.buildFn(ctx, onWarning)
+	}
+	return f.resolver, nil
+}
+
+func TestRegistry_ResolveAll_GroupsBySourceAndCallsOnce(t *testing.T) {
+	cfg := cfgpkg.Config{Secrets: cfgpkg.Secrets{
+		"A": {Source: "aws_ssm", Ref: "/p1"},
+		"B": {Source: "aws_ssm", Ref: "/p1"},
+		"C": {Source: "aws_ssm", Ref: "/p2"},
+		"D": {Source: "aws_secretsmanager", Ref: "/k1"},
+		"E": {Source: "aws_secretsmanager", Ref: "/k2"},
+	}}
+
+	ssmResolver := &fakeResolver{result: map[string]string{"/p1": "v1", "/p2": "v2"}}
+	smResolver := &fakeResolver{result: map[string]string{"/k1": "x1", "/k2": "x2"}}
+	ssmProvider := &fakeProvider{source: "aws_ssm", resolver: ssmResolver}
+	smProvider := &fakeProvider{source: "aws_secretsmanager", resolver: smResolver}
+
+	reg := New(nil, ssmProvider, smProvider)
+	out, err := reg.ResolveAll(context.Background(), cfg)
+	require.NoError(t, err)
+
+	assert.Equal(t, "v1", out["A"])
+	assert.Equal(t, "v1", out["B"])
+	assert.Equal(t, "v2", out["C"])
+	assert.Equal(t, "x1", out["D"])
+	assert.Equal(t, "x2", out["E"])
+
+	require.Equal(t, 1, ssmProvider.buildCount)
+	require.Equal(t, 1, smProvider.buildCount)
+	require.Len(t, ssmResolver.resolvedArgs, 1)
+	require.Len(t, smResolver.resolvedArgs, 1)
+	assert.ElementsMatch(t, []string{"/p1", "/p2"}, ssmResolver.resolvedArgs[0])
+	assert.ElementsMatch(t, []string{"/k1", "/k2"}, smResolver.resolvedArgs[0])
+	assertUniqueRefs(t, ssmResolver.resolvedArgs[0])
+	assertUniqueRefs(t, smResolver.resolvedArgs[0])
+}
+
+func TestRegistry_ResolveAll_UnknownSource(t *testing.T) {
+	cfg := cfgpkg.Config{Secrets: cfgpkg.Secrets{
+		"A": {Source: "unknown", Ref: "/p1"},
+	}}
+
+	reg := New(nil)
+	_, err := reg.ResolveAll(context.Background(), cfg)
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, ErrUnknownSource))
+}
+
+func TestRegistry_ResolveAll_ResolverErrorNamesSource(t *testing.T) {
+	cfg := cfgpkg.Config{Secrets: cfgpkg.Secrets{
+		"A": {Source: "aws_ssm", Ref: "/p1"},
+	}}
+	resolveErr := errors.New("backend unavailable")
+	provider := &fakeProvider{source: "aws_ssm", resolver: &fakeResolver{err: resolveErr}}
+
+	_, err := New(nil, provider).ResolveAll(context.Background(), cfg)
+
+	require.ErrorIs(t, err, resolveErr)
+	assert.Contains(t, err.Error(), `source "aws_ssm"`)
+}
+
+func TestRegistry_ResolveAll_ErrorOnMissingRequiredValues(t *testing.T) {
+	cfg := cfgpkg.Config{Secrets: cfgpkg.Secrets{
+		"A": {Source: "aws_ssm", Ref: "/missing-a"},
+		"B": {Source: "aws_ssm", Ref: "/missing-b"},
+	}}
+
+	provider := &fakeProvider{source: "aws_ssm", resolver: &fakeResolver{result: map[string]string{}}}
+	reg := New(nil, provider)
+
+	_, err := reg.ResolveAll(context.Background(), cfg)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "missing required secrets")
+	assert.Contains(t, err.Error(), "env \"A\" (source \"aws_ssm\", ref \"/missing-a\")")
+	assert.Contains(t, err.Error(), "env \"B\" (source \"aws_ssm\", ref \"/missing-b\")")
+}
+
+func TestRegistry_ResolveAll_MissingOptionalWarnsAndContinues(t *testing.T) {
+	cfg := cfgpkg.Config{Secrets: cfgpkg.Secrets{
+		"OPTIONAL": {Source: "aws_ssm", Ref: "/missing", Optional: true},
+		"REQ":      {Source: "aws_ssm", Ref: "/ok"},
+	}}
+
+	provider := &fakeProvider{source: "aws_ssm", resolver: &fakeResolver{result: map[string]string{"/ok": "value"}}}
+	var warnings []string
+	warn := func(_ context.Context, msg string) { warnings = append(warnings, msg) }
+	reg := New(warn, provider)
+
+	out, err := reg.ResolveAll(context.Background(), cfg)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"REQ": "value"}, out)
+	require.Len(t, warnings, 1)
+	assert.Contains(t, warnings[0], "optional secret not found for env \"OPTIONAL\"")
+}
+
+func TestRegistry_ResolveAll_MissingRefSharedByOptionalAndRequired(t *testing.T) {
+	cfg := cfgpkg.Config{Secrets: cfgpkg.Secrets{
+		"OPTIONAL": {Source: "aws_ssm", Ref: "/missing", Optional: true},
+		"REQUIRED": {Source: "aws_ssm", Ref: "/missing"},
+	}}
+
+	provider := &fakeProvider{source: "aws_ssm", resolver: &fakeResolver{result: map[string]string{}}}
+	var warnings []string
+	warn := func(_ context.Context, msg string) { warnings = append(warnings, msg) }
+	reg := New(warn, provider)
+
+	_, err := reg.ResolveAll(context.Background(), cfg)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `env "REQUIRED"`)
+	assert.NotContains(t, err.Error(), `env "OPTIONAL"`)
+	require.Len(t, warnings, 1)
+	assert.Contains(t, warnings[0], `env "OPTIONAL"`)
+}
+
+func assertUniqueRefs(t *testing.T, refs []string) {
+	t.Helper()
+	seen := make(map[string]struct{}, len(refs))
+	for _, r := range refs {
+		if _, ok := seen[r]; ok {
+			t.Fatalf("duplicate ref in Resolve args: %q (args=%v)", r, refs)
+		}
+		seen[r] = struct{}{}
+	}
+}
 
 func TestNew_DoesNotBuildProvidersEagerly(t *testing.T) {
 	provider := &fakeProvider{source: "custom", resolver: &fakeResolver{}}
@@ -99,93 +254,6 @@ func TestRegistry_ResolveAll_RejectsTypedNilResolver(t *testing.T) {
 	assert.Contains(t, err.Error(), "returned a nil resolver")
 }
 
-func TestDefault_IncludesExtraProviders(t *testing.T) {
-	provider := &fakeProvider{source: "custom", resolver: &fakeResolver{}}
-	reg := Default(nil, provider)
-	err := reg.Validate(cfgpkg.Config{Secrets: cfgpkg.Secrets{
-		"A": {Source: "aws_ssm", Ref: "/a"},
-		"B": {Source: "custom", Ref: "/b"},
-	}})
-	require.NoError(t, err)
-	assert.Equal(t, 0, provider.buildCount)
-}
-
-func TestDefaultWithOptions_DoesNotChangeEnvironmentForExtraProviders(t *testing.T) {
-	t.Setenv("AWS_REGION", "ambient-region")
-	t.Setenv("AWS_ENDPOINT_URL", "http://ambient.example")
-	t.Setenv("AWS_ENDPOINT_URL_SSM", "http://ambient-ssm.example")
-
-	assertAmbient := func() {
-		assert.Equal(t, "ambient-region", os.Getenv("AWS_REGION"))
-		assert.Equal(t, "http://ambient.example", os.Getenv("AWS_ENDPOINT_URL"))
-		assert.Equal(t, "http://ambient-ssm.example", os.Getenv("AWS_ENDPOINT_URL_SSM"))
-	}
-	provider := &fakeProvider{source: "custom"}
-	provider.buildFn = func(context.Context, WarningHandler) (Resolver, error) {
-		assertAmbient()
-		return &fakeResolver{resolveFn: func(context.Context, []string) (map[string]string, error) {
-			assertAmbient()
-			return map[string]string{"/value": "resolved"}, nil
-		}}, nil
-	}
-	reg := DefaultWithOptions(nil, DefaultOptions{AWS: AWSOptions{Profile: "injector", Region: "eu-west-1"}}, provider)
-
-	values, err := reg.ResolveAll(context.Background(), cfgpkg.Config{Secrets: cfgpkg.Secrets{
-		"VALUE": {Source: "custom", Ref: "/value"},
-	}})
-
-	require.NoError(t, err)
-	assert.Equal(t, map[string]string{"VALUE": "resolved"}, values)
-	assert.Equal(t, "ambient-region", os.Getenv("AWS_REGION"))
-	assert.Equal(t, "http://ambient.example", os.Getenv("AWS_ENDPOINT_URL"))
-	assert.Equal(t, "http://ambient-ssm.example", os.Getenv("AWS_ENDPOINT_URL_SSM"))
-}
-
-func TestDefaultWithOptions_ProfileWithoutRegionFailsClearly(t *testing.T) {
-	testutil.UseSharedConfig(t, `[profile injector]
-aws_access_key_id = profile-key
-aws_secret_access_key = profile-secret
-`)
-	t.Setenv("AWS_REGION", "ambient-region")
-	t.Setenv("AWS_ENDPOINT_URL", "http://127.0.0.1:1")
-
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	reg := DefaultWithOptions(nil, DefaultOptions{AWS: AWSOptions{Profile: "injector"}})
-	_, err := reg.ResolveAll(ctx, cfgpkg.Config{Secrets: cfgpkg.Secrets{
-		"VALUE": {Source: "aws_ssm", Ref: "/value"},
-	}})
-
-	require.Error(t, err)
-	assert.ErrorIs(t, err, ErrAWSRegionRequired)
-	assert.Contains(t, err.Error(), "selected AWS profile has no region")
-	assert.Equal(t, "ambient-region", os.Getenv("AWS_REGION"))
-}
-
-func TestDefaultProviders_LoadAWSConfigLazily(t *testing.T) {
-	var calls int
-	reg := New(nil, defaultProviders(func(context.Context) (aws.Config, error) {
-		calls++
-		return aws.Config{}, nil
-	}, GCPOptions{})...)
-
-	require.NotNil(t, reg)
-	assert.Equal(t, 0, calls)
-}
-
-func TestDefaultProviders_ShareAWSConfigLoader(t *testing.T) {
-	var calls int
-	reg := New(nil, defaultProviders(func(context.Context) (aws.Config, error) {
-		calls++
-		return aws.Config{}, nil
-	}, GCPOptions{})...)
-
-	_, err := reg.resolverForSource(context.Background(), "aws_ssm")
-	require.NoError(t, err)
-	_, err = reg.resolverForSource(context.Background(), "aws_secretsmanager")
-	require.NoError(t, err)
-	assert.Equal(t, 1, calls)
-}
 func TestRegistry_ValidateSource(t *testing.T) {
 	reg := Default(nil)
 

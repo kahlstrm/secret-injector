@@ -68,12 +68,12 @@ Provider registration splits per backend, so a tag decides whether the provider,
 and therefore its SDK, is linked at all:
 
 ```go
-// registry_gcp.go
+// providers_gcp.go
 //go:build gcp
 
 func gcpProviders(o GCPOptions) []Provider { ... }
 
-// registry_nogcp.go
+// providers_nogcp.go
 //go:build !gcp
 
 func gcpProviders(GCPOptions) []Provider { return nil }
