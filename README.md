@@ -47,7 +47,7 @@ secret-injector exec --var STAGE=prod -- ./myapp
 Both variants install a binary named `secret-injector`. A config that names a backend the binary was not built with fails validation and lists the backends it does have:
 
 ```
-unknown source "gcp_secretmanager": supported sources are 'aws_secretsmanager', 'aws_ssm'
+environment variable "API_KEY": unknown source "gcp_secretmanager": supported sources are 'aws_secretsmanager', 'aws_ssm'
 ```
 
 The default variant also has no `--gcp-*` flags. See [per-backend distribution](docs/backend-variants.md) for the reasoning.

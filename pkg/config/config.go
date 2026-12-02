@@ -115,13 +115,13 @@ func validateEntry(env string, entry Entry, options loadOptions) (Entry, error) 
 
 	if options.sourceValidator != nil {
 		if err := options.sourceValidator(entry.Source); err != nil {
-			return Entry{}, err
+			return Entry{}, fmt.Errorf("environment variable %q: %w", env, err)
 		}
 	}
 
 	ref, err := expandRef(entry.Ref, options.vars)
 	if err != nil {
-		return Entry{}, err
+		return Entry{}, fmt.Errorf("ref for environment variable %q: %w", env, err)
 	}
 	if strings.TrimSpace(ref) == "" {
 		return Entry{}, fmt.Errorf("empty ref for environment variable %q after template expansion", env)

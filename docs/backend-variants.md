@@ -121,7 +121,7 @@ The split is in place for the one backend that needs it:
   file with a `//go:build !gcp` one, so the provider, the fallback source list, and
   the `--gcp-*` flags are present or absent together.
 - An untagged binary given a `gcp_secretmanager` config fails validation with
-  `unknown source "gcp_secretmanager": supported sources are 'aws_secretsmanager', 'aws_ssm'`.
+  `environment variable "API_KEY": unknown source "gcp_secretmanager": supported sources are 'aws_secretsmanager', 'aws_ssm'`.
 - GoReleaser builds both variants. Archives are `secret-injector_*` and
   `secret-injector-gcp_*`; images are tagged `<version>` and `<version>-gcp`, with
   `latest` and `latest-gcp` following stable releases.

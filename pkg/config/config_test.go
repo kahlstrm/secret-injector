@@ -137,6 +137,29 @@ func TestLoad_Errors(t *testing.T) {
 	}
 }
 
+// Errors from the source validator and from ref templates are produced outside
+// Load, so Load has to add which entry they belong to.
+func TestLoad_ErrorsNameTheEnvironmentVariable(t *testing.T) {
+	errRejected := errors.New("source rejected")
+
+	t.Run("source validator error", func(t *testing.T) {
+		_, err := Load(
+			strings.NewReader(`{"secrets": {"API_KEY": {"source": "aws_ssm", "ref": "/x"}}}`),
+			WithSourceValidator(func(string) error { return errRejected }),
+		)
+
+		require.ErrorIs(t, err, errRejected)
+		assert.Contains(t, err.Error(), `environment variable "API_KEY"`)
+	})
+
+	t.Run("ref template error", func(t *testing.T) {
+		_, err := Load(strings.NewReader(`{"secrets": {"API_KEY": {"source": "aws_ssm", "ref": "/app/{{.STAGE}}/db"}}}`))
+
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), `ref for environment variable "API_KEY"`)
+	})
+}
+
 // Template data comes only from WithVars: a ref must not pick up a value from
 // the process environment.
 func TestLoad_DoesNotReadVarsFromEnvironment(t *testing.T) {

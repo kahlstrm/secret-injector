@@ -13,5 +13,5 @@ func TestLoad_DefaultValidatorRejectsGCPSourceWithoutTag(t *testing.T) {
 	_, err := Load(strings.NewReader(`{"secrets":{"X":{"source":"gcp_secretmanager","ref":"x"}}}`))
 
 	require.EqualError(t, err,
-		`unsupported source "gcp_secretmanager": supported sources are 'aws_ssm', 'aws_secretsmanager'`)
+		`environment variable "X": unsupported source "gcp_secretmanager": supported sources are 'aws_ssm', 'aws_secretsmanager'`)
 }
