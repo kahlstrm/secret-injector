@@ -21,9 +21,10 @@ type envBinding struct {
 // Registry lazily builds resolvers for the providers it contains.
 type Registry struct {
 	onWarning WarningHandler
-
-	mu        sync.Mutex
+	// providers is written only by New, so it is read without locking.
 	providers map[string]Provider
+
+	mu        sync.Mutex // guards resolvers
 	resolvers map[string]Resolver
 }
 
@@ -141,13 +142,7 @@ func (r *Registry) ValidateSource(source string) error {
 
 // Sources lists the sources the registry can resolve, sorted.
 func (r *Registry) Sources() []string {
-	if r == nil {
-		return nil
-	}
-
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
+	// Never nil, so an empty registry still encodes as an empty JSON array.
 	sources := make([]string, 0, len(r.providers))
 	for source := range r.providers {
 		sources = append(sources, source)
@@ -156,22 +151,16 @@ func (r *Registry) Sources() []string {
 	return sources
 }
 
+// hasSource reports whether a provider is registered for source.
 func (r *Registry) hasSource(source string) bool {
-	if r == nil {
-		return false
-	}
-
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	_, ok := r.providers[source]
 	return ok
 }
 
+// resolverForSource returns the resolver for a source the registry provides,
+// building it on first use. A failed build is not cached, so a later call
+// retries it.
 func (r *Registry) resolverForSource(ctx context.Context, source string) (Resolver, error) {
-	if r == nil {
-		return nil, fmt.Errorf("%w: %s", ErrUnknownSource, source)
-	}
-
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -179,12 +168,7 @@ func (r *Registry) resolverForSource(ctx context.Context, source string) (Resolv
 		return resolver, nil
 	}
 
-	provider, ok := r.providers[source]
-	if !ok {
-		return nil, fmt.Errorf("%w: %s", ErrUnknownSource, source)
-	}
-
-	resolver, err := provider.Build(ctx, r.onWarning)
+	resolver, err := r.providers[source].Build(ctx, r.onWarning)
 	if err != nil {
 		return nil, err
 	}

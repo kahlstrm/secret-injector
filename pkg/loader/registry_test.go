@@ -250,6 +250,10 @@ func TestRegistry_ResolveAll_RejectsTypedNilResolver(t *testing.T) {
 	assert.Contains(t, err.Error(), "returned a nil resolver")
 }
 
+func TestRegistry_Sources_EmptyRegistryIsNotNil(t *testing.T) {
+	assert.Equal(t, []string{}, New(nil).Sources())
+}
+
 func TestRegistry_ValidateSource(t *testing.T) {
 	reg := Default(nil)
 
@@ -259,15 +263,4 @@ func TestRegistry_ValidateSource(t *testing.T) {
 	require.ErrorIs(t, err, ErrUnknownSource)
 	assert.Contains(t, err.Error(), "supported sources are")
 	assert.Contains(t, err.Error(), "'aws_ssm'", "the message should name what is available")
-}
-
-func TestRegistry_ValidateSourceOnNilRegistry(t *testing.T) {
-	var reg *Registry
-
-	// A nil registry reports an unknown source rather than panicking, since the
-	// method is handed to config.Load as a validator.
-	err := reg.ValidateSource("aws_ssm")
-
-	require.ErrorIs(t, err, ErrUnknownSource)
-	assert.Empty(t, reg.Sources())
 }
