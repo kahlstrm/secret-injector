@@ -230,7 +230,7 @@ Credentials come from Application Default Credentials unless `--gcp-credentials-
 
 Secret Manager has no batch access API, so refs are resolved one request at a time. Payloads are verified against the CRC32C checksum the API returns, and are rejected if they contain a NUL byte or invalid UTF-8, since neither survives being an environment variable.
 
-The Google SDK's `GOOGLE_SDK_GO_LOGGING_LEVEL` debug logging is disabled for secret resolution: at debug level it prints response bodies, which here are the secret payloads and access tokens.
+The Google SDK's `GOOGLE_SDK_GO_LOGGING_LEVEL` debug logging is disabled for secret resolution: at debug level it prints response bodies, which here are the secret payloads and access tokens. For the same reason an error for a failed request reports the HTTP status and status code, or the network failure, and never repeats text from a response, the API's own error message included.
 
 ## Commands
 

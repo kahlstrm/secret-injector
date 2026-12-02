@@ -3,10 +3,14 @@ package secretmanager
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"hash/crc32"
+	"io/fs"
 	"log/slog"
+	"net"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -18,6 +22,7 @@ import (
 	secretmanager "cloud.google.com/go/secretmanager/apiv1"
 	"cloud.google.com/go/secretmanager/apiv1/secretmanagerpb"
 	"github.com/googleapis/gax-go/v2"
+	"google.golang.org/api/googleapi"
 	"google.golang.org/api/option"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -122,7 +127,10 @@ func NewResolverFromOptions(opts Options, clientOptions ...option.ClientOption) 
 			// policy, without a connection pool to own.
 			client, err := secretmanager.NewRESTClient(ctx, clientOpts...)
 			if err != nil {
-				return nil, fmt.Errorf("create secret manager client: %w", err)
+				return nil, fmt.Errorf("create secret manager client: %w", &setupError{
+					text: "no usable Application Default Credentials were found, or the client could not be built; see https://cloud.google.com/docs/authentication/external/set-up-adc",
+					err:  err,
+				})
 			}
 			return client, nil
 		},
@@ -141,11 +149,34 @@ func baseClientOptions(opts Options) ([]option.ClientOption, error) {
 		// Credentials.
 		creds, err := serviceAccountCredentials(opts.CredentialsFile)
 		if err != nil {
-			return nil, fmt.Errorf("load gcp credentials: %w", err)
+			return nil, fmt.Errorf("load gcp credentials: %w", credentialsFileError(err))
 		}
 		clientOpts = append(clientOpts, option.WithAuthCredentials(creds))
 	}
 	return clientOpts, nil
+}
+
+// setupError reports a failure to load credentials or build the client in
+// words chosen here. The SDK's text for these quotes fields of the credentials
+// file it read. The SDK's error stays reachable through Unwrap.
+type setupError struct {
+	text string
+	err  error
+}
+
+func (e *setupError) Error() string { return e.text }
+
+func (e *setupError) Unwrap() error { return e.err }
+
+// credentialsFileError says whether the file could not be read or was read and
+// is not a service account key. A read failure names only the path and the
+// reason, both of which the caller already knows.
+func credentialsFileError(err error) error {
+	var pathErr *fs.PathError
+	if errors.As(err, &pathErr) {
+		return &setupError{text: pathErr.Error(), err: err}
+	}
+	return &setupError{text: "the file is not a usable service account key", err: err}
 }
 
 // serviceAccountCredentials loads a service account key that authenticates with
@@ -189,7 +220,7 @@ func (r *Resolver) Resolve(ctx context.Context, refs []string) (map[string]strin
 			if status.Code(err) == codes.NotFound {
 				continue
 			}
-			return nil, fmt.Errorf("access secret version failed for %q: %w", ref, err)
+			return nil, fmt.Errorf("access secret version failed for %q: %w", ref, &requestError{err: err})
 		}
 
 		value, err := payloadValue(ref, out.GetPayload())
@@ -200,6 +231,65 @@ func (r *Resolver) Resolve(ctx context.Context, refs []string) (map[string]strin
 	}
 
 	return values, nil
+}
+
+// requestError reports a failed request in words chosen here. The SDK's own
+// error text can repeat what a server sent back: the response body of a token
+// or credential exchange, the message of an error response, or the part of a
+// response that failed to decode, which for this API is secret data. A status
+// code says what kind of failure it was; no text a server chose is passed on.
+// The SDK's error stays reachable through Unwrap for callers that inspect it.
+type requestError struct {
+	err error
+}
+
+func (e *requestError) Unwrap() error { return e.err }
+
+func (e *requestError) Error() string {
+	var tokenErr *gcpauth.Error
+	var httpErr *googleapi.Error
+	switch {
+	case errors.Is(e.err, context.DeadlineExceeded):
+		return context.DeadlineExceeded.Error()
+	case errors.Is(e.err, context.Canceled):
+		return context.Canceled.Error()
+	case errors.As(e.err, &tokenErr):
+		if tokenErr.Response != nil {
+			return fmt.Sprintf("could not obtain an access token: the token endpoint answered HTTP %d", tokenErr.Response.StatusCode)
+		}
+		return "could not obtain an access token"
+	}
+
+	// An error response. Its message and details are the server's text.
+	if errors.As(e.err, &httpErr) {
+		if code := status.Code(e.err); code != codes.Unknown {
+			return fmt.Sprintf("the service answered HTTP %d (%s)", httpErr.Code, code)
+		}
+		return fmt.Sprintf("the service answered HTTP %d", httpErr.Code)
+	}
+	if st, ok := status.FromError(e.err); ok {
+		return "the service answered " + st.Code().String()
+	}
+
+	var transportErr *url.Error
+	if !errors.As(e.err, &transportErr) {
+		return "the response could not be read"
+	}
+	// The request was not answered. Network and certificate failures say why;
+	// a failure to obtain credentials may quote the exchange that failed.
+	var opErr *net.OpError
+	var dnsErr *net.DNSError
+	var certErr *tls.CertificateVerificationError
+	switch {
+	case errors.As(transportErr.Err, &opErr):
+		return "the request could not be sent: " + opErr.Error()
+	case errors.As(transportErr.Err, &dnsErr):
+		return "the request could not be sent: " + dnsErr.Error()
+	case errors.As(transportErr.Err, &certErr):
+		return "the request could not be sent: " + certErr.Error()
+	default:
+		return "the request could not be sent"
+	}
 }
 
 func (r *Resolver) resourceName(ref string) (string, error) {

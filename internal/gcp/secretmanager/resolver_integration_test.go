@@ -143,3 +143,71 @@ func TestIntegration_SecretManagerIgnoresSDKDebugLogging(t *testing.T) {
 	assert.NotContains(t, string(logged), base64.StdEncoding.EncodeToString([]byte(value)))
 	assert.Empty(t, string(logged))
 }
+
+// startServer runs handler and returns client options that point a client at it.
+func startServer(t *testing.T, handler http.HandlerFunc) []option.ClientOption {
+	t.Helper()
+
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	return []option.ClientOption{option.WithEndpoint(server.URL), option.WithoutAuthentication()}
+}
+
+// An error says what kind of failure it was, by status code, and repeats
+// nothing a response held: a body that fails to decode is, for this API, secret
+// data, and an error message is whatever the answering server put there.
+func TestIntegration_SecretManagerErrorsDoNotRepeatResponseBodies(t *testing.T) {
+	const (
+		ref    = "projects/error-text/secrets/payload/versions/latest"
+		marker = "response-body-marker"
+	)
+
+	tests := []struct {
+		name    string
+		status  int
+		body    string
+		wantErr string
+	}{
+		{
+			name:    "payload that does not decode",
+			status:  http.StatusOK,
+			body:    `{"name":"` + ref + `","payload":{"data":"` + marker + `!not-base64"}}`,
+			wantErr: "the response could not be read",
+		},
+		{
+			name:    "response that is not JSON",
+			status:  http.StatusOK,
+			body:    marker,
+			wantErr: "the response could not be read",
+		},
+		{
+			name:    "error body that is not in the API's format",
+			status:  http.StatusBadGateway,
+			body:    "<html>" + marker + "</html>",
+			wantErr: "the service answered HTTP 502 (",
+		},
+		{
+			name:    "API error message and details",
+			status:  http.StatusForbidden,
+			body:    `{"error":{"code":403,"message":"denied: ` + marker + `","status":"PERMISSION_DENIED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"` + marker + `","domain":"` + marker + `"}]}}`,
+			wantErr: "the service answered HTTP 403 (PermissionDenied)",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := startServer(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(tt.body))
+			})
+
+			_, err := NewResolverFromOptions(Options{}, server...).Resolve(t.Context(), []string{ref})
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), ref)
+			assert.Contains(t, err.Error(), tt.wantErr)
+			assert.NotContains(t, err.Error(), marker)
+		})
+	}
+}

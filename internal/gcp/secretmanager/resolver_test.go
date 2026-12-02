@@ -9,13 +9,16 @@ import (
 	"encoding/pem"
 	"errors"
 	"hash/crc32"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
 
+	gcpauth "cloud.google.com/go/auth"
 	"cloud.google.com/go/secretmanager/apiv1/secretmanagerpb"
 	"github.com/googleapis/gax-go/v2"
 	"github.com/stretchr/testify/assert"
@@ -266,6 +269,72 @@ func TestResolvePropagatesNonNotFoundErrors(t *testing.T) {
 	assert.Equal(t, codes.PermissionDenied, status.Code(errors.Unwrap(err)))
 }
 
+// The error names what failed without repeating a response: a token endpoint's
+// body may hold credentials, and the SDK prints it in full.
+func TestResolveErrorsDoNotRepeatResponses(t *testing.T) {
+	const marker = "response-body-marker"
+
+	tests := []struct {
+		name    string
+		err     error
+		wantErr string
+		wantIs  error
+	}{
+		{
+			name:    "token endpoint failure",
+			err:     &gcpauth.Error{Response: &http.Response{StatusCode: http.StatusBadRequest}, Body: []byte(marker)},
+			wantErr: "could not obtain an access token: the token endpoint answered HTTP 400",
+		},
+		{
+			name:    "token failure wrapped by the transport",
+			err:     &url.Error{Op: "Get", URL: "https://secretmanager.googleapis.com/v1/x", Err: &gcpauth.Error{Response: &http.Response{StatusCode: http.StatusUnauthorized}, Body: []byte(marker)}},
+			wantErr: "the token endpoint answered HTTP 401",
+		},
+		{
+			name:    "deadline",
+			err:     &url.Error{Op: "Get", URL: "https://secretmanager.googleapis.com/v1/x", Err: context.DeadlineExceeded},
+			wantErr: "context deadline exceeded",
+			wantIs:  context.DeadlineExceeded,
+		},
+		{
+			name:    "network failure keeps its reason",
+			err:     &url.Error{Op: "Get", URL: "https://secretmanager.googleapis.com/v1/x", Err: &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}},
+			wantErr: "the request could not be sent: dial tcp: connection refused",
+		},
+		{
+			name:    "credential exchange failure that quotes its response",
+			err:     &url.Error{Op: "Get", URL: "https://secretmanager.googleapis.com/v1/x", Err: errors.New("credentials: status code 400: " + marker)},
+			wantErr: "the request could not be sent",
+		},
+		{
+			name:    "API status without its message",
+			err:     status.Error(codes.PermissionDenied, "denied: "+marker),
+			wantErr: "the service answered PermissionDenied",
+		},
+		{
+			name:    "anything else",
+			err:     errors.New("invalid value for bytes field data: " + marker),
+			wantErr: "the response could not be read",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resolver := newResolverWithClient(&fakeClient{err: tt.err}, "p")
+
+			_, err := resolver.Resolve(context.Background(), []string{"s"})
+
+			require.ErrorContains(t, err, `access secret version failed for "s": `)
+			assert.ErrorContains(t, err, tt.wantErr)
+			assert.NotContains(t, err.Error(), marker)
+			assert.ErrorIs(t, err, tt.err, "the SDK's error stays reachable")
+			if tt.wantIs != nil {
+				assert.ErrorIs(t, err, tt.wantIs)
+			}
+		})
+	}
+}
+
 func TestUnreadableCredentialsFailOnFirstUse(t *testing.T) {
 	resolver := NewResolverFromOptions(Options{
 		Project:         "p",
@@ -275,6 +344,46 @@ func TestUnreadableCredentialsFailOnFirstUse(t *testing.T) {
 	_, err := resolver.Resolve(context.Background(), []string{"some-secret"})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "load gcp credentials")
+	assert.Contains(t, err.Error(), "missing.json: no such file or directory")
+}
+
+// The SDK's errors for a file it cannot use quote fields of the file. A file
+// that is not a key at all may hold anything in them.
+func TestCredentialsFileErrorsDoNotQuoteTheFile(t *testing.T) {
+	const marker = "file-content-marker"
+	contents := map[string]string{
+		"type field is not a credential type": `{"type":"` + marker + `"}`,
+		"not JSON":                            marker,
+		"service account with a broken key":   `{"type":"service_account","client_email":"a@b","private_key":"` + marker + `"}`,
+	}
+	for name, content := range contents {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "credentials.json")
+			require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+			resolver := NewResolverFromOptions(Options{Project: "p", CredentialsFile: path})
+
+			_, err := resolver.Resolve(context.Background(), []string{"some-secret"})
+
+			require.ErrorContains(t, err, "load gcp credentials: the file is not a usable service account key")
+			assert.NotContains(t, err.Error(), marker)
+		})
+	}
+}
+
+// Application Default Credentials read a file too, named by the environment.
+func TestDefaultCredentialsErrorsDoNotQuoteTheFile(t *testing.T) {
+	const marker = "file-content-marker"
+	path := filepath.Join(t.TempDir(), "adc.json")
+	require.NoError(t, os.WriteFile(path, []byte(`{"type":"`+marker+`"}`), 0o600))
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", path)
+
+	_, err := NewResolverFromOptions(Options{Project: "p"}).Resolve(context.Background(), []string{"some-secret"})
+
+	require.ErrorContains(t, err, "create secret manager client: no usable Application Default Credentials")
+	assert.NotContains(t, err.Error(), marker)
+	var setupErr *setupError
+	require.ErrorAs(t, err, &setupErr)
+	assert.Contains(t, setupErr.err.Error(), marker, "the SDK is expected to quote the file")
 }
 
 // writeCredentialsFile writes a credentials file of the given type. The private
@@ -339,8 +448,7 @@ func TestCredentialsFileMustBeAServiceAccountKey(t *testing.T) {
 
 			_, err := baseClientOptions(Options{CredentialsFile: path})
 
-			require.ErrorContains(t, err, "load gcp credentials")
-			assert.ErrorContains(t, err, `expected type "service_account"`)
+			require.ErrorContains(t, err, "load gcp credentials: the file is not a usable service account key")
 			assert.NotContains(t, err.Error(), "attacker.example")
 			assert.NotContains(t, err.Error(), "PRIVATE KEY")
 		})
