@@ -1,0 +1,28 @@
+version: 2
+
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      aws-sdk:
+        patterns:
+          - github.com/aws/*
+      google-cloud:
+        patterns:
+          - cloud.google.com/go/*
+          - google.golang.org/*
+          - github.com/googleapis/*
+
+  # Actions are pinned to commit SHAs; this keeps the pins current.
+  - package-ecosystem: github-actions
+    directories:
+      - /
+      - /.github/actions/setup-goreleaser
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns:
+          - "*"

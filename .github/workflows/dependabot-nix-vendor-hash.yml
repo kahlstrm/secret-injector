@@ -28,16 +28,21 @@ jobs:
       changed: ${{ steps.fix-hashes.outputs.changed }}
       patch: ${{ steps.fix-hashes.outputs.patch }}
     steps:
-      - name: Validate pull request scope
+      - id: scope
+        name: Validate pull request scope
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           files=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" | jq -r '.[].filename')
+          # Dependabot also updates GitHub Actions. Those pull requests have no
+          # vendor hash to refresh, so nothing below runs for them.
           if ! grep -Eq '^go\.(mod|sum)$' <<<"$files"; then
-            echo "Dependabot pull request does not update Go modules" >&2
-            exit 1
+            echo "Dependabot pull request does not update Go modules; nothing to refresh"
+            echo "go-modules=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          echo "go-modules=true" >> "$GITHUB_OUTPUT"
           unexpected=$(grep -Ev '^(go\.(mod|sum)|flake\.nix)$' <<<"$files" || true)
           if [ -n "$unexpected" ]; then
             echo "Refusing to run with unexpected changed files:" >&2
@@ -46,6 +51,7 @@ jobs:
           fi
 
       - name: Checkout dependency update
+        if: steps.scope.outputs.go-modules == 'true'
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ github.event.pull_request.head.sha }}
@@ -53,10 +59,12 @@ jobs:
           persist-credentials: false
 
       - name: Install Nix
+        if: steps.scope.outputs.go-modules == 'true'
         uses: DeterminateSystems/determinate-nix-action@4b040423529d49b1a19ba918742e0aa9aa95031a # v3.24.3
 
       - id: fix-hashes
         name: Fix and verify Nix hashes
+        if: steps.scope.outputs.go-modules == 'true'
         working-directory: candidate
         run: |
           if nix flake check -L; then
