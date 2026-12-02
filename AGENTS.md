@@ -11,8 +11,7 @@ secret-injector/
 ├── cmd/secret-injector/   # CLI entry point (main package)
 ├── pkg/                   # Public libraries (config parsing, loader interfaces)
 │   ├── config/            # YAML/JSON config parsing and validation
-│   ├── loader/            # Provider, Resolver, and registry APIs; built-in providers
-│   └── util/              # Small utility packages
+│   └── loader/            # Provider, Resolver, and registry APIs; built-in providers
 ├── internal/              # Private implementation details
 │   ├── aws/               # Shared AWS internals and service resolvers
 │   │   ├── config/        # Shared AWS SDK config loading

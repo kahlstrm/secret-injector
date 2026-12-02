@@ -10,8 +10,6 @@ import (
 	awsssm "github.com/aws/aws-sdk-go-v2/service/ssm"
 	ssmtypes "github.com/aws/aws-sdk-go-v2/service/ssm/types"
 	"golang.org/x/sync/errgroup"
-
-	"github.com/kahlstrm/secret-injector/pkg/util/uniq"
 )
 
 // ssmClient describes the subset of AWS SSM API we use.
@@ -51,7 +49,7 @@ func NewResolverFromAWSConfig(cfg aws.Config, onWarning func(context.Context, st
 // Resolve implements batch-first secret resolution for SSM.
 func (r *Resolver) Resolve(ctx context.Context, refs []string) (map[string]string, error) {
 	// Ensure unique, deterministic refs
-	unique := uniq.UniqueSorted(refs)
+	unique := slices.Compact(slices.Sorted(slices.Values(refs)))
 
 	// First attempt: batched GetParameters
 	values, batchErr := r.resolveBatched(ctx, unique)

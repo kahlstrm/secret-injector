@@ -4,6 +4,7 @@ package resolvercontract
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"testing"
 
@@ -66,6 +67,20 @@ func Run(t *testing.T, fixture Fixture) {
 
 				require.NoError(t, err)
 				assert.Equal(t, fixture.Values, actual)
+			})
+
+			t.Run("leaves the caller's refs untouched", func(t *testing.T) {
+				// Unsorted and with a duplicate, so sorting or compacting in
+				// place would show.
+				requested := append(slices.Clone(refs), refs[0])
+				slices.Reverse(requested)
+				want := slices.Clone(requested)
+
+				actual, err := path.resolve(t.Context(), requested)
+
+				require.NoError(t, err)
+				assert.Equal(t, fixture.Values, actual)
+				assert.Equal(t, want, requested)
 			})
 
 			t.Run("omits missing ref", func(t *testing.T) {

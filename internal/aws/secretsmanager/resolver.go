@@ -12,8 +12,6 @@ import (
 	awssecretsmanager "github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 	smtypes "github.com/aws/aws-sdk-go-v2/service/secretsmanager/types"
 	"github.com/aws/smithy-go"
-
-	"github.com/kahlstrm/secret-injector/pkg/util/uniq"
 )
 
 type secretsManagerClient interface {
@@ -48,7 +46,7 @@ func NewResolverFromAWSConfig(cfg aws.Config, onWarning func(context.Context, st
 // and falls back to one GetSecretValue per ref when the batch API cannot serve
 // them. Refs that do not exist are omitted from the result.
 func (r *Resolver) Resolve(ctx context.Context, refs []string) (map[string]string, error) {
-	unique := uniq.UniqueSorted(refs)
+	unique := slices.Compact(slices.Sorted(slices.Values(refs)))
 
 	values, batchErr, err := r.resolveBatched(ctx, unique)
 	if err != nil {

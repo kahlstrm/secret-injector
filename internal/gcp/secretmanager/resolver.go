@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
+	"slices"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -17,8 +18,6 @@ import (
 	"google.golang.org/api/option"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-
-	"github.com/kahlstrm/secret-injector/pkg/util/uniq"
 )
 
 type secretManagerClient interface {
@@ -111,7 +110,7 @@ func NewResolverFromOptions(opts Options, clientOptions ...option.ClientOption) 
 // bare name, expanded against the configured project and pinned to latest. Missing
 // secrets are omitted; the registry decides whether that is fatal.
 func (r *Resolver) Resolve(ctx context.Context, refs []string) (map[string]string, error) {
-	unique := uniq.UniqueSorted(refs)
+	unique := slices.Compact(slices.Sorted(slices.Values(refs)))
 
 	names := make([]string, len(unique))
 	for i, ref := range unique {
