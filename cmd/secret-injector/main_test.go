@@ -659,6 +659,103 @@ func TestFetchCmd_FormatExport(t *testing.T) {
 	assert.Empty(t, stdout.String())
 }
 
+// runCommand runs one subcommand in-process under a root command and returns
+// what it wrote to the root's writers.
+func runCommand(sub *cli.Command, args ...string) (stdout, stderr string, err error) {
+	var out, errOut bytes.Buffer
+	root := &cli.Command{Commands: []*cli.Command{sub}, Writer: &out, ErrWriter: &errOut}
+	err = root.Run(context.Background(), append([]string{"app"}, args...))
+	return out.String(), errOut.String(), err
+}
+
+// newFakeFetchCmd builds `fetch` over provider alone, reporting warnings the
+// way the real command does.
+func newFakeFetchCmd(provider *fakeProvider) *cli.Command {
+	return newFetchCmd(func(c *cli.Command) *loader.Registry {
+		return loader.New(warnTo(c.Root().ErrWriter), provider)
+	})
+}
+
+func TestFetchCmd_Formats(t *testing.T) {
+	// B before A, so sorted output differs from config order.
+	const configJSON = `{"secrets":{` +
+		`"B_SECOND":{"source":"fake","ref":"/remote/second"},` +
+		`"A_FIRST":{"source":"fake","ref":"/remote/first"}}}`
+	plain := map[string]string{"/remote/first": "one", "/remote/second": "two"}
+	quoted := map[string]string{"/remote/first": "one", "/remote/second": `it's "quoted" $HOME`}
+
+	tests := []struct {
+		name   string
+		remote map[string]string
+		args   []string
+		want   string
+	}{
+		{
+			name:   "env is the default",
+			remote: plain,
+			want:   "A_FIRST=one\nB_SECOND=two\n",
+		},
+		{
+			name:   "env",
+			remote: plain,
+			args:   []string{"--format=env"},
+			want:   "A_FIRST=one\nB_SECOND=two\n",
+		},
+		{
+			name:   "export quotes values for a POSIX shell",
+			remote: quoted,
+			args:   []string{"--format=export"},
+			want:   "export A_FIRST='one'\nexport B_SECOND='it'\\''s \"quoted\" $HOME'\n",
+		},
+		{
+			name:   "json is an indented object",
+			remote: quoted,
+			args:   []string{"--format=json"},
+			want:   "{\n  \"A_FIRST\": \"one\",\n  \"B_SECOND\": \"it's \\\"quoted\\\" $HOME\"\n}\n",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			provider := &fakeProvider{source: "fake", resolver: &fakeResolver{values: tt.remote}}
+			args := append([]string{"fetch", "--config", configJSON}, tt.args...)
+
+			stdout, stderr, err := runCommand(newFakeFetchCmd(provider), args...)
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, stdout)
+			assert.Empty(t, stderr)
+		})
+	}
+}
+
+func TestFetchCmd_OptionalMissingSecretWarns(t *testing.T) {
+	const configJSON = `{"secrets":{` +
+		`"PRESENT":{"source":"fake","ref":"/remote/present"},` +
+		`"ABSENT":{"source":"fake","ref":"/remote/absent","optional":true}}}`
+	provider := &fakeProvider{source: "fake", resolver: &fakeResolver{
+		values: map[string]string{"/remote/present": "value"},
+	}}
+
+	stdout, stderr, err := runCommand(newFakeFetchCmd(provider), "fetch", "--config", configJSON)
+
+	require.NoError(t, err)
+	assert.Equal(t, "PRESENT=value\n", stdout)
+	assert.Equal(t, "warning: optional secret not found for env \"ABSENT\" (source \"fake\", ref \"/remote/absent\")\n", stderr)
+}
+
+func TestFetchCmd_UnknownFormatSkipsResolution(t *testing.T) {
+	provider := &fakeProvider{source: "fake", resolver: &fakeResolver{}}
+
+	stdout, _, err := runCommand(newFakeFetchCmd(provider),
+		"fetch", "--config", `{"secrets":{"X":{"source":"fake","ref":"/remote/x"}}}`, "--format=yaml")
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `unknown format "yaml"`)
+	assert.Empty(t, stdout)
+	assert.Zero(t, provider.builds, "no backend should be contacted for an unknown format")
+}
+
 func TestFetchCmd_FormatFlag(t *testing.T) {
 	tests := []struct {
 		name    string

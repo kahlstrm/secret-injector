@@ -68,9 +68,15 @@ func main() {
 	}
 }
 
-// fetchCmd resolves secrets using the default registry and prints
-// in the specified format: env (default), json, or export.
+// fetchCmd returns the `fetch` subcommand, which resolves secrets and prints
+// them in the chosen format: env (default), json, or export.
 func fetchCmd() *cli.Command {
+	return newFetchCmd(newDefaultRegistry)
+}
+
+// newFetchCmd builds `fetch` around the registry it resolves from, so tests can
+// substitute it.
+func newFetchCmd(newRegistry func(*cli.Command) *loader.Registry) *cli.Command {
 	formatFlag := &cli.StringFlag{
 		Name:  "format",
 		Usage: "output format: env, json, export",
@@ -87,7 +93,7 @@ func fetchCmd() *cli.Command {
 				return err
 			}
 
-			registry := newDefaultRegistry(c)
+			registry := newRegistry(c)
 			cfg, err := loadConfigFromInput(c, config.WithSourceValidator(registry.ValidateSource))
 			if err != nil {
 				return err
