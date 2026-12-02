@@ -7,6 +7,7 @@
 - Variants: every release publishes the default variant (AWS backends) and the `gcp` variant (adds Google Secret Manager). See [per-backend distribution](backend-variants.md).
 - Binary artifacts: `linux` and `darwin` on `amd64` and `arm64`, per variant. Archives are named `secret-injector_<version>_<os>_<arch>.tar.gz` and `secret-injector-gcp_<version>_<os>_<arch>.tar.gz`.
 - Build mode: release binaries are built with `CGO_ENABLED=0`.
+- Go toolchain: CI and release builds use exactly the version on the `toolchain` line in `go.mod`. The `go` line stays the minimum version supported for library consumers.
 - Container artifacts: GHCR multi-arch image for `linux/amd64` and `linux/arm64`, per variant.
 - Container tags: every release publishes its version without the leading `v`, and the same with a `-gcp` suffix for the `gcp` variant; stable releases also update `latest` and `latest-gcp`, while prereleases do not.
 - GitHub Releases: created as drafts and published after review.
@@ -18,7 +19,8 @@
 2. Pull latest `main` locally.
 3. Confirm release notes scope from commits since last tag.
 4. Pick the next SemVer version.
-5. Optional local preflight: `make release-dry-run`. This requires Docker with `linux/amd64` and `linux/arm64` execution support, and builds and validates the complete GoReleaser snapshot without publishing.
+5. Confirm the `toolchain` line in `go.mod` names the latest patch release of a supported Go line. A stale toolchain ships its standard-library vulnerabilities in the release binaries.
+6. Optional local preflight: `make release-dry-run`. This requires Docker with `linux/amd64` and `linux/arm64` execution support, and builds and validates the complete GoReleaser snapshot without publishing.
 
 ## Start a release
 

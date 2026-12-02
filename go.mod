@@ -2,6 +2,8 @@ module github.com/kahlstrm/secret-injector
 
 go 1.25.0
 
+toolchain go1.26.11
+
 require (
 	cloud.google.com/go/auth v0.20.0
 	cloud.google.com/go/secretmanager v1.21.0
