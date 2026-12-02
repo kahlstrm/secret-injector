@@ -3,7 +3,9 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
+	"os/exec"
 	"slices"
 	"strings"
 
@@ -100,4 +102,19 @@ func inheritedOptional(configured config.Secrets, resolved map[string]string, in
 	}
 	slices.Sort(names)
 	return names
+}
+
+// commandLookupError explains why the command cannot be started, keeping the
+// reason the lookup failed: a path that exists but may not be executed is not
+// "not found". A bare name is searched for on PATH, where a file that is not
+// executable is skipped like any other non-match, so it is reported as not found.
+func commandLookupError(command string, err error) error {
+	if errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("command not found: %s", command)
+	}
+	var lookupErr *exec.Error
+	if errors.As(err, &lookupErr) {
+		err = lookupErr.Err
+	}
+	return fmt.Errorf("cannot execute %s: %w", command, err)
 }

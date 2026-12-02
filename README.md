@@ -250,6 +250,8 @@ The `--` delimiter separates secret-injector options from the child command and 
 
 Shell completion covers secret-injector's own options only. The completion scripts ask for suggestions by appending `--generate-shell-completion` to the line typed so far, so a command line that ends with that argument is always answered as a completion request and never starts the command. A command therefore cannot be given `--generate-shell-completion` as its last argument.
 
+Once the command starts it replaces secret-injector, so its exit status and signals reach the caller directly. When secret-injector fails before that, because the configuration is invalid, a secret cannot be resolved, or the command cannot be started, it prints the reason to stderr and exits with status 1. A wrapper that must tell the two apart has to read stderr, since a command can exit with status 1 itself.
+
 Resolved secrets overwrite inherited variables with the same name. Pass `--keep-existing` to keep every variable that is already set to a non-empty value:
 
 ```sh

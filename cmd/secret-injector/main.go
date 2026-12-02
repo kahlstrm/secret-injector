@@ -243,10 +243,13 @@ func newExecCmd(
 
 			binary, err := exec.LookPath(args[0])
 			if err != nil {
-				return fmt.Errorf("command not found: %s", args[0])
+				return commandLookupError(args[0], err)
 			}
 
-			return execProcess(binary, args, env)
+			if err := execProcess(binary, args, env); err != nil {
+				return fmt.Errorf("execute %s: %w", binary, err)
+			}
+			return nil
 		},
 	}
 }

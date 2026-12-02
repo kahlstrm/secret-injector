@@ -5,7 +5,9 @@ import (
 	"context"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -188,4 +190,49 @@ func TestFetchCmd_RejectsValueWithNUL(t *testing.T) {
 		assert.NotContains(t, err.Error(), "secret-head", format)
 		assert.Empty(t, stdout, format)
 	}
+}
+
+func TestExecCmd_CommandLookupFailures(t *testing.T) {
+	dir := t.TempDir()
+	notExecutable := filepath.Join(dir, "not-executable")
+	require.NoError(t, os.WriteFile(notExecutable, []byte("#!/bin/sh\n"), 0o600))
+
+	// A PATH search skips files that are not executable.
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	tests := []struct {
+		name    string
+		command string
+		wantErr string
+	}{
+		{name: "name not on PATH", command: "secret-injector-no-such-command", wantErr: "command not found: secret-injector-no-such-command"},
+		{name: "name on PATH without execute permission", command: "not-executable", wantErr: "command not found: not-executable"},
+		{name: "path that does not exist", command: filepath.Join(dir, "absent"), wantErr: "command not found: "},
+		{name: "file without execute permission", command: notExecutable, wantErr: "cannot execute " + notExecutable + ": permission denied"},
+		{name: "directory", command: dir, wantErr: "cannot execute " + dir + ": "},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			started, err := runExec(t, []string{"app", "exec", "--config", `{"secrets":{}}`, "--", tt.command})
+
+			require.ErrorContains(t, err, tt.wantErr)
+			assert.Empty(t, started)
+		})
+	}
+}
+
+// A failed execve is reported with the binary it was for, not as a bare errno.
+func TestExecCmd_ReportsWhichBinaryFailedToStart(t *testing.T) {
+	child, err := os.Executable()
+	require.NoError(t, err)
+	execCommand := newExecCmd(
+		func(*cli.Command) *loader.Registry { return loader.New(nil) },
+		func(string, []string, []string) error { return syscall.ENOEXEC },
+	)
+
+	_, _, err = runCommand(execCommand, "exec", "--config", `{"secrets":{}}`, "--", child)
+
+	require.ErrorIs(t, err, syscall.ENOEXEC)
+	assert.ErrorContains(t, err, "execute "+child+": ")
 }
