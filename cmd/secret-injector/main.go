@@ -117,27 +117,48 @@ func fetchCmd() *cli.Command {
 
 // execCmd returns the `exec` subcommand that loads secrets and executes a command.
 func execCmd() *cli.Command {
+	return newExecCmd(func(c *cli.Command) *loader.Registry {
+		return loader.DefaultWithOptions(warnToStderr, backendOptions(c))
+	}, syscall.Exec)
+}
+
+// newExecCmd builds `exec` around the registry it resolves from and the call that
+// replaces the process, so tests can substitute both.
+func newExecCmd(
+	newRegistry func(*cli.Command) *loader.Registry,
+	execProcess func(binary string, args []string, env []string) error,
+) *cli.Command {
 	vars := varsFlag()
+	keepExistingFlag := &cli.BoolFlag{
+		Name:  "keep-existing",
+		Usage: "keep variables already set to a non-empty value instead of resolving them",
+	}
 	return &cli.Command{
 		Name:      "exec",
 		Usage:     "Load secrets and execute a command with them as environment variables",
 		ArgsUsage: "-- COMMAND [ARGS...]",
-		Flags:     append([]cli.Flag{vars, flagConfigFile, flagConfig}, backendFlags()...),
+		Flags:     append([]cli.Flag{keepExistingFlag, vars, flagConfigFile, flagConfig}, backendFlags()...),
 		Action: func(ctx context.Context, c *cli.Command) error {
 			args := c.Args().Slice()
 			if len(args) == 0 {
 				return errors.New("no command specified; usage: exec [flags] -- COMMAND [ARGS...]")
 			}
 
-			registry := loader.DefaultWithOptions(warnToStderr, backendOptions(c))
+			registry := newRegistry(c)
 			cfg, err := loadConfigFromInput(c, config.WithSourceValidator(registry.ValidateSource))
 			if err != nil {
 				return err
 			}
+			if c.Bool("keep-existing") {
+				cfg.Secrets = withoutSetEnv(cfg.Secrets)
+			}
 
-			secrets, err := registry.ResolveAll(ctx, cfg)
-			if err != nil {
-				return err
+			var secrets map[string]string
+			if len(cfg.Secrets) > 0 {
+				secrets, err = registry.ResolveAll(ctx, cfg)
+				if err != nil {
+					return err
+				}
 			}
 
 			env := mergeEnv(os.Environ(), secrets)
@@ -147,9 +168,23 @@ func execCmd() *cli.Command {
 				return fmt.Errorf("command not found: %s", args[0])
 			}
 
-			return syscall.Exec(binary, args, env)
+			return execProcess(binary, args, env)
 		},
 	}
+}
+
+// withoutSetEnv drops the entries whose environment variable already has a
+// non-empty value, so they are never sent to a backend. An empty value counts as
+// unset: Docker Compose passes `${OVERRIDE_FOO:-}` through as an empty variable,
+// which must still fall back to the backend.
+func withoutSetEnv(secrets config.Secrets) config.Secrets {
+	unset := make(config.Secrets, len(secrets))
+	for name, entry := range secrets {
+		if os.Getenv(name) == "" {
+			unset[name] = entry
+		}
+	}
+	return unset
 }
 
 // validateCmd returns the `validate` subcommand.

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/kahlstrm/secret-injector/pkg/config"
@@ -462,6 +463,136 @@ func TestExecCmd_CommandNotFound(t *testing.T) {
 	err := cmd.Run(context.Background(), []string{"app", "exec", "--config", `{"secrets":{}}`, "--", "this-command-does-not-exist-12345"})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not found")
+}
+
+// fakeResolver answers from values and records the refs it is asked for.
+type fakeResolver struct {
+	values map[string]string
+	calls  [][]string
+}
+
+func (f *fakeResolver) Resolve(_ context.Context, refs []string) (map[string]string, error) {
+	f.calls = append(f.calls, append([]string(nil), refs...))
+	out := make(map[string]string, len(refs))
+	for _, ref := range refs {
+		if value, ok := f.values[ref]; ok {
+			out[ref] = value
+		}
+	}
+	return out, nil
+}
+
+type fakeProvider struct {
+	source   string
+	resolver *fakeResolver
+	builds   int
+}
+
+func (p *fakeProvider) Source() string { return p.source }
+
+func (p *fakeProvider) Build(context.Context, loader.WarningHandler) (loader.Resolver, error) {
+	p.builds++
+	return p.resolver, nil
+}
+
+func TestExecCmd_KeepExisting(t *testing.T) {
+	const configJSON = `{"secrets":{` +
+		`"KEEP_EXISTING_A":{"source":"fake","ref":"/remote/a"},` +
+		`"KEEP_EXISTING_B":{"source":"fake","ref":"/remote/b"}}}`
+	remote := map[string]string{"/remote/a": "remote-a", "/remote/b": "remote-b"}
+
+	// Any executable path satisfies the command lookup; the exec itself is faked.
+	child, err := os.Executable()
+	require.NoError(t, err)
+
+	tests := []struct {
+		name string
+		// env holds the variables set before the command runs; the rest are unset.
+		env      map[string]string
+		flags    []string
+		wantEnv  map[string]string
+		wantRefs []string
+	}{
+		{
+			name:     "default overwrites a non-empty variable",
+			env:      map[string]string{"KEEP_EXISTING_A": "local-a"},
+			wantEnv:  map[string]string{"KEEP_EXISTING_A": "remote-a", "KEEP_EXISTING_B": "remote-b"},
+			wantRefs: []string{"/remote/a", "/remote/b"},
+		},
+		{
+			name:     "keep-existing keeps a non-empty variable and skips its lookup",
+			env:      map[string]string{"KEEP_EXISTING_A": "local-a"},
+			flags:    []string{"--keep-existing"},
+			wantEnv:  map[string]string{"KEEP_EXISTING_A": "local-a", "KEEP_EXISTING_B": "remote-b"},
+			wantRefs: []string{"/remote/b"},
+		},
+		{
+			name:     "keep-existing resolves unset variables",
+			flags:    []string{"--keep-existing"},
+			wantEnv:  map[string]string{"KEEP_EXISTING_A": "remote-a", "KEEP_EXISTING_B": "remote-b"},
+			wantRefs: []string{"/remote/a", "/remote/b"},
+		},
+		{
+			name:     "keep-existing resolves an empty variable",
+			env:      map[string]string{"KEEP_EXISTING_A": "", "KEEP_EXISTING_B": "local-b"},
+			flags:    []string{"--keep-existing"},
+			wantEnv:  map[string]string{"KEEP_EXISTING_A": "remote-a", "KEEP_EXISTING_B": "local-b"},
+			wantRefs: []string{"/remote/a"},
+		},
+		{
+			name:    "keep-existing skips resolution when every variable is set",
+			env:     map[string]string{"KEEP_EXISTING_A": "local-a", "KEEP_EXISTING_B": "local-b"},
+			flags:   []string{"--keep-existing"},
+			wantEnv: map[string]string{"KEEP_EXISTING_A": "local-a", "KEEP_EXISTING_B": "local-b"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for name := range tt.wantEnv {
+				t.Setenv(name, "")
+				require.NoError(t, os.Unsetenv(name))
+			}
+			for name, value := range tt.env {
+				t.Setenv(name, value)
+			}
+
+			provider := &fakeProvider{source: "fake", resolver: &fakeResolver{values: remote}}
+			var gotBinary string
+			var gotArgs, gotEnv []string
+			cmd := &cli.Command{Commands: []*cli.Command{newExecCmd(
+				func(*cli.Command) *loader.Registry { return loader.New(nil, provider) },
+				func(binary string, args []string, env []string) error {
+					gotBinary, gotArgs, gotEnv = binary, args, env
+					return nil
+				},
+			)}}
+
+			args := append([]string{"app", "exec", "--config", configJSON}, tt.flags...)
+			err := cmd.Run(context.Background(), append(args, "--", child, "child-arg"))
+			require.NoError(t, err)
+
+			assert.Equal(t, child, gotBinary)
+			assert.Equal(t, []string{child, "child-arg"}, gotArgs)
+
+			env := make(map[string]string, len(gotEnv))
+			for _, e := range gotEnv {
+				name, value, _ := strings.Cut(e, "=")
+				env[name] = value
+			}
+			for name, want := range tt.wantEnv {
+				assert.Equal(t, want, env[name], name)
+			}
+
+			if tt.wantRefs == nil {
+				assert.Zero(t, provider.builds, "no resolver should be built when nothing is resolved")
+				assert.Empty(t, provider.resolver.calls)
+				return
+			}
+			require.Len(t, provider.resolver.calls, 1)
+			assert.ElementsMatch(t, tt.wantRefs, provider.resolver.calls[0])
+		})
+	}
 }
 
 func TestExecCmd_Integration(t *testing.T) {

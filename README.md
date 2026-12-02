@@ -222,6 +222,14 @@ secret-injector exec -- ./myapp --flag value
 
 The `--` delimiter separates secret-injector options from the child command and its arguments.
 
+Resolved secrets overwrite inherited variables with the same name. Pass `--keep-existing` to keep every variable that is already set to a non-empty value:
+
+```sh
+API_KEY=local-value secret-injector exec --keep-existing -- ./myapp
+```
+
+A kept variable is not looked up at all, so a local value works even when the remote secret does not exist or is not accessible. Unset and empty variables are still resolved, which lets a Docker Compose service forward an optional override as `API_KEY: ${OVERRIDE_API_KEY:-}`.
+
 ### Version
 
 ```sh
