@@ -60,35 +60,39 @@ func (l *Resolver) Resolve(ctx context.Context, refs []string) (map[string]strin
 	}
 
 	// Fallback: per-name GetParameter
-	fallbackValues := make(map[string]string, len(unique))
+	return l.resolveEach(ctx, unique, batchErr)
+}
+
+// resolveEach fetches refs one GetParameter at a time after the batch call
+// failed with batchErr. It tries every ref, returns the first failure, and
+// warns about the fallback only when there was none.
+func (l *Resolver) resolveEach(ctx context.Context, refs []string, batchErr error) (map[string]string, error) {
+	values := make(map[string]string, len(refs))
 	var firstErr error
-	for _, r := range unique {
+	for _, ref := range refs {
 		out, err := l.client.GetParameter(ctx, &awsssm.GetParameterInput{
-			Name:           &r,
+			Name:           &ref,
 			WithDecryption: aws.Bool(true),
 		})
 		if err != nil {
-			if isParameterNotFound(err) {
-				continue
-			}
-			if firstErr == nil {
-				firstErr = fmt.Errorf("fallback GetParameter failed for %q: %w (batch error: %v)", r, err, batchErr)
+			if !isParameterNotFound(err) && firstErr == nil {
+				firstErr = fmt.Errorf("fallback GetParameter failed for %q: %w (batch error: %v)", ref, err, batchErr)
 			}
 			continue
 		}
 		if out.Parameter == nil || out.Parameter.Value == nil {
 			continue
 		}
-		fallbackValues[r] = aws.ToString(out.Parameter.Value)
+		values[ref] = aws.ToString(out.Parameter.Value)
+	}
+	if firstErr != nil {
+		return nil, firstErr
 	}
 
-	if firstErr == nil {
-		if l.onWarning != nil {
-			l.onWarning(ctx, fmt.Sprintf("GetParameters batch failed: %v; fell back to per-name requests", batchErr))
-		}
-		return fallbackValues, nil
+	if l.onWarning != nil {
+		l.onWarning(ctx, fmt.Sprintf("GetParameters batch failed: %v; fell back to per-name requests", batchErr))
 	}
-	return nil, firstErr
+	return values, nil
 }
 
 // resolveBatched fetches refs in concurrent GetParameters batches. The first

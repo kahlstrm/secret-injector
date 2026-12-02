@@ -1,9 +1,11 @@
 package secretsmanager
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -41,70 +43,91 @@ func NewResolverFromAWSConfig(cfg aws.Config, onWarning func(context.Context, st
 	return &Resolver{client: awssecretsmanager.NewFromConfig(cfg), onWarning: onWarning}
 }
 
-// Resolve resolves the requested secret refs.
+// Resolve resolves the requested secret refs. It prefers BatchGetSecretValue
+// and falls back to one GetSecretValue per ref when the batch API cannot serve
+// them. Refs that do not exist are omitted from the result.
 func (l *Resolver) Resolve(ctx context.Context, refs []string) (map[string]string, error) {
 	unique := uniq.UniqueSorted(refs)
 
-	values := make(map[string]string, len(unique))
-	var batchErr error
-
-	for chunk := range slices.Chunk(unique, secretsManagerBatchMax) {
-		out, err := l.client.BatchGetSecretValue(ctx, &awssecretsmanager.BatchGetSecretValueInput{SecretIdList: chunk})
-		if err != nil {
-			batchErr = err
-			break
-		}
-
-		chunkValues, err := collectBatchValues(chunk, out)
-		if err != nil {
-			if !errors.Is(err, errBatchItemFailure) {
-				return nil, err
-			}
-			batchErr = err
-			break
-		}
-		for ref, val := range chunkValues {
-			values[ref] = val
-		}
+	values, batchErr, err := l.resolveBatched(ctx, unique)
+	if err != nil {
+		return nil, err
 	}
-
 	if batchErr == nil {
 		return values, nil
 	}
+	return l.resolveEach(ctx, unique, batchErr)
+}
 
-	fallbackValues := make(map[string]string, len(unique))
+// resolveBatched fetches refs in BatchGetSecretValue chunks and reports two
+// kinds of failure. batchErr means the batch API could not serve the refs (the
+// request failed, or an item failed for a reason other than not existing), so
+// the caller may retry ref by ref. err means a response was unusable (a value
+// for a ref that was not requested, or a binary secret), which a retry would
+// not change.
+func (l *Resolver) resolveBatched(ctx context.Context, refs []string) (values map[string]string, batchErr, err error) {
+	values = make(map[string]string, len(refs))
+	for chunk := range slices.Chunk(refs, secretsManagerBatchMax) {
+		out, requestErr := l.client.BatchGetSecretValue(ctx, &awssecretsmanager.BatchGetSecretValueInput{SecretIdList: chunk})
+		if requestErr != nil {
+			return nil, requestErr, nil
+		}
+
+		chunkValues, collectErr := collectBatchValues(chunk, out)
+		if errors.Is(collectErr, errBatchItemFailure) {
+			return nil, collectErr, nil
+		}
+		if collectErr != nil {
+			return nil, nil, collectErr
+		}
+		maps.Copy(values, chunkValues)
+	}
+	return values, nil, nil
+}
+
+// resolveEach fetches refs one GetSecretValue at a time after the batch API
+// failed with batchErr. It tries every ref, returns the first failure, and
+// warns about the fallback only when there was none.
+func (l *Resolver) resolveEach(ctx context.Context, refs []string, batchErr error) (map[string]string, error) {
+	values := make(map[string]string, len(refs))
 	var firstErr error
-
-	for _, ref := range unique {
-		out, err := l.client.GetSecretValue(ctx, &awssecretsmanager.GetSecretValueInput{SecretId: &ref})
-		if err != nil {
-			if isNotFound(err) {
-				continue
-			}
-			if firstErr == nil {
-				firstErr = fmt.Errorf("fallback GetSecretValue failed for %q: %w (batch error: %v)", ref, err, batchErr)
-			}
-			continue
-		}
-
-		value, err := extractSecretString(ref, out.SecretString, out.SecretBinary)
+	for _, ref := range refs {
+		value, found, err := l.getSecretValue(ctx, ref)
 		if err != nil {
 			if firstErr == nil {
 				firstErr = fmt.Errorf("fallback GetSecretValue failed for %q: %w (batch error: %v)", ref, err, batchErr)
 			}
 			continue
 		}
-		fallbackValues[ref] = value
-	}
-
-	if firstErr == nil {
-		if l.onWarning != nil {
-			l.onWarning(ctx, fmt.Sprintf("BatchGetSecretValue failed: %v; fell back to per-name requests", batchErr))
+		if found {
+			values[ref] = value
 		}
-		return fallbackValues, nil
+	}
+	if firstErr != nil {
+		return nil, firstErr
 	}
 
-	return nil, firstErr
+	if l.onWarning != nil {
+		l.onWarning(ctx, fmt.Sprintf("BatchGetSecretValue failed: %v; fell back to per-name requests", batchErr))
+	}
+	return values, nil
+}
+
+// getSecretValue reads one secret. found is false when the secret does not exist.
+func (l *Resolver) getSecretValue(ctx context.Context, ref string) (value string, found bool, err error) {
+	out, err := l.client.GetSecretValue(ctx, &awssecretsmanager.GetSecretValueInput{SecretId: &ref})
+	if isNotFound(err) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+
+	value, err = extractSecretString(ref, out.SecretString, out.SecretBinary)
+	if err != nil {
+		return "", false, err
+	}
+	return value, true, nil
 }
 
 func collectBatchValues(requested []string, out *awssecretsmanager.BatchGetSecretValueOutput) (map[string]string, error) {
@@ -128,23 +151,17 @@ func collectBatchValues(requested []string, out *awssecretsmanager.BatchGetSecre
 	}
 
 	for _, entryErr := range out.Errors {
-		if isNotFoundCode(aws.ToString(entryErr.ErrorCode)) {
+		code := aws.ToString(entryErr.ErrorCode)
+		if isNotFoundCode(code) {
 			continue
 		}
 
-		secretID := aws.ToString(entryErr.SecretId)
-		if secretID == "" {
-			secretID = "<unknown>"
+		secretID := cmp.Or(aws.ToString(entryErr.SecretId), "<unknown>")
+		code = cmp.Or(code, "UnknownError")
+		if msg := aws.ToString(entryErr.Message); msg != "" {
+			return nil, fmt.Errorf("%w for %q: %s (%s)", errBatchItemFailure, secretID, code, msg)
 		}
-		code := aws.ToString(entryErr.ErrorCode)
-		if code == "" {
-			code = "UnknownError"
-		}
-		msg := aws.ToString(entryErr.Message)
-		if msg == "" {
-			return nil, fmt.Errorf("%w for %q: %s", errBatchItemFailure, secretID, code)
-		}
-		return nil, fmt.Errorf("%w for %q: %s (%s)", errBatchItemFailure, secretID, code, msg)
+		return nil, fmt.Errorf("%w for %q: %s", errBatchItemFailure, secretID, code)
 	}
 
 	return values, nil
