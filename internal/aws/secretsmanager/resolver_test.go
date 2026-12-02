@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -99,7 +100,7 @@ func TestSecretsManagerResolver_BatchChunkingSizes(t *testing.T) {
 	values := make(map[string]string, 23)
 	for i := range 23 {
 		refs[i] = fmt.Sprintf("secret-%02d", i)
-		values[refs[i]] = "v" + fmt.Sprint(i)
+		values[refs[i]] = "v" + strconv.Itoa(i)
 	}
 
 	fake := &fakeSecretsManagerClient{values: values}

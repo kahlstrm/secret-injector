@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -85,7 +86,7 @@ func numberedRefs(n int) ([]string, map[string]string) {
 	values := make(map[string]string, n)
 	for i := range n {
 		refs[i] = fmt.Sprintf("/p%02d", i)
-		values[refs[i]] = "v" + fmt.Sprint(i)
+		values[refs[i]] = "v" + strconv.Itoa(i)
 	}
 	return refs, values
 }

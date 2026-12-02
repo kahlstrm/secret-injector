@@ -23,5 +23,5 @@ func TestUniqueSorted_Strings(t *testing.T) {
 func TestUniqueSorted_Empty(t *testing.T) {
 	var in []string
 	out := UniqueSorted(in)
-	assert.Len(t, out, 0)
+	assert.Empty(t, out)
 }

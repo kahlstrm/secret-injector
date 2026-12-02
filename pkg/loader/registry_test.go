@@ -88,8 +88,7 @@ func TestRegistry_ResolveAll_UnknownSource(t *testing.T) {
 
 	reg := New(nil)
 	_, err := reg.ResolveAll(context.Background(), cfg)
-	require.Error(t, err)
-	assert.True(t, errors.Is(err, ErrUnknownSource))
+	require.ErrorIs(t, err, ErrUnknownSource)
 }
 
 func TestRegistry_ResolveAll_ResolverErrorNamesSource(t *testing.T) {
@@ -188,8 +187,7 @@ func TestRegistry_Validate_UnknownSource(t *testing.T) {
 	provider := &fakeProvider{source: "custom", resolver: &fakeResolver{}}
 	reg := New(nil, provider)
 	err := reg.Validate(cfgpkg.Config{Secrets: cfgpkg.Secrets{"A": {Source: "missing", Ref: "/a"}}})
-	require.Error(t, err)
-	assert.True(t, errors.Is(err, ErrUnknownSource))
+	require.ErrorIs(t, err, ErrUnknownSource)
 	assert.Equal(t, 0, provider.buildCount)
 }
 
@@ -268,8 +266,8 @@ func TestRegistry_ValidateSource(t *testing.T) {
 func TestRegistry_ValidateSourceOnNilRegistry(t *testing.T) {
 	var reg *Registry
 
-	// Matches Validate and ResolveAll, which report an unknown source rather than
-	// panicking, since the method is handed to config.Load as a validator.
+	// A nil registry reports an unknown source rather than panicking, since the
+	// method is handed to config.Load as a validator.
 	err := reg.ValidateSource("aws_ssm")
 
 	require.ErrorIs(t, err, ErrUnknownSource)

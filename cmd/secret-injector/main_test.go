@@ -257,8 +257,7 @@ func TestValidateCmd_UnknownSourceFails(t *testing.T) {
 		"--config", `{"secrets":{"X":{"source":"custom","ref":"/app/db"}}}`,
 	})
 
-	require.Error(t, err)
-	assert.ErrorIs(t, err, loader.ErrUnknownSource)
+	require.ErrorIs(t, err, loader.ErrUnknownSource)
 	assert.Contains(t, err.Error(), "supported sources are")
 }
 

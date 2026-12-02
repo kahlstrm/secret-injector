@@ -71,8 +71,7 @@ aws_secret_access_key = profile-secret
 		"VALUE": {Source: "aws_ssm", Ref: "/value"},
 	}})
 
-	require.Error(t, err)
-	assert.ErrorIs(t, err, ErrAWSRegionRequired)
+	require.ErrorIs(t, err, ErrAWSRegionRequired)
 	assert.Contains(t, err.Error(), "selected AWS profile has no region")
 	assert.Equal(t, "ambient-region", os.Getenv("AWS_REGION"))
 }
