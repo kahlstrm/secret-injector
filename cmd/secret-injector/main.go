@@ -6,9 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
-	"sort"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -100,13 +101,11 @@ func fetchCmd() *cli.Command {
 				enc.SetIndent("", "  ")
 				return enc.Encode(values)
 			case "export":
-				keys := sortedKeys(values)
-				for _, k := range keys {
+				for _, k := range slices.Sorted(maps.Keys(values)) {
 					fmt.Printf("export %s=%s\n", k, shellQuote(values[k]))
 				}
 			default: // env
-				keys := sortedKeys(values)
-				for _, k := range keys {
+				for _, k := range slices.Sorted(maps.Keys(values)) {
 					fmt.Printf("%s=%s\n", k, values[k])
 				}
 			}
@@ -274,16 +273,11 @@ func parseVars(values []string) (map[string]string, error) {
 func mergeEnv(current []string, secrets map[string]string) []string {
 	env := make(map[string]string, len(current))
 	for _, e := range current {
-		for i := 0; i < len(e); i++ {
-			if e[i] == '=' {
-				env[e[:i]] = e[i+1:]
-				break
-			}
+		if k, v, ok := strings.Cut(e, "="); ok {
+			env[k] = v
 		}
 	}
-	for k, v := range secrets {
-		env[k] = v
-	}
+	maps.Copy(env, secrets)
 	result := make([]string, 0, len(env))
 	for k, v := range env {
 		result = append(result, k+"="+v)
@@ -295,16 +289,6 @@ func mergeEnv(current []string, secrets map[string]string) []string {
 // This produces output safe for POSIX shell sourcing.
 func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
-
-// sortedKeys returns the keys of a map in sorted order.
-func sortedKeys(m map[string]string) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
 }
 
 // printConfigAsInputShape emits the parsed config in the original JSON input shape.

@@ -133,12 +133,9 @@ func TestMergeEnv(t *testing.T) {
 			// Parse result back into map for easier assertion
 			got := make(map[string]string)
 			for _, e := range result {
-				for i := 0; i < len(e); i++ {
-					if e[i] == '=' {
-						got[e[:i]] = e[i+1:]
-						break
-					}
-				}
+				k, v, ok := strings.Cut(e, "=")
+				require.True(t, ok, "entry %q has no '='", e)
+				got[k] = v
 			}
 
 			assert.Equal(t, tt.wantKeys, got)
