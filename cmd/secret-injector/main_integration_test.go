@@ -287,6 +287,55 @@ func TestIntegration_InstanceMetadataResponseIsNotPrinted(t *testing.T) {
 	}
 }
 
+// The container credentials endpoint is where the credentials come from, and
+// its URL can carry a token. The SDK quotes the endpoint's answer in its errors
+// and the URL when it cannot parse it; neither may reach the terminal or a log.
+func TestIntegration_ContainerCredentialsEndpointIsNotQuoted(t *testing.T) {
+	const marker = "ENDPOINT-SECRET-MARKER"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte("denied " + marker))
+	}))
+	defer server.Close()
+
+	tests := []struct {
+		name string
+		uri  string
+		want string
+	}{
+		{name: "error response", uri: server.URL + "/" + marker + "?token=" + marker, want: "HTTP status 403"},
+		{name: "invalid URL", uri: "http://127.0.0.1:not-a-port/" + marker + "?token=" + marker, want: "not valid"},
+	}
+
+	for _, tt := range tests {
+		for _, source := range []string{"aws_ssm", "aws_secretsmanager"} {
+			t.Run(tt.name+"/"+source, func(t *testing.T) {
+				// No static credentials and no profile, so the endpoint is the
+				// only source of credentials.
+				env := []string{
+					"AWS_REGION=us-east-1",
+					"AWS_ENDPOINT_URL=" + unreachableEndpoint,
+					"AWS_CONFIG_FILE=" + filepath.Join(t.TempDir(), "config"),
+					"AWS_SHARED_CREDENTIALS_FILE=" + filepath.Join(t.TempDir(), "credentials"),
+					"AWS_EC2_METADATA_DISABLED=true",
+					"AWS_CONTAINER_CREDENTIALS_FULL_URI=" + tt.uri,
+					"PATH=/usr/bin:/bin",
+				}
+				configJSON := fmt.Sprintf(`{"secrets":{"VALUE":{"source":%q,"ref":"/container-credentials/value"}}}`, source)
+
+				stdout, stderr, err := runBinary(t, env, "fetch", "--config", configJSON)
+
+				require.Error(t, err)
+				assert.Contains(t, stderr, tt.want)
+				assert.Contains(t, stderr, "AWS_CONTAINER_CREDENTIALS_FULL_URI")
+				assert.NotContains(t, stderr, marker)
+				assert.Empty(t, stdout)
+			})
+		}
+	}
+}
+
 func TestIntegration_ExecWithSSM(t *testing.T) {
 	ctx := context.Background()
 	client := awsssm.NewFromConfig(testLS.MustAWSConfig(t, ctx))

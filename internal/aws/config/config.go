@@ -86,9 +86,17 @@ func withBoundedHTTPClient() func(*awscfg.LoadOptions) error {
 
 // Load resolves AWS configuration with explicit profile and region overrides.
 func Load(ctx context.Context, options Options) (aws.Config, error) {
+	cfg, err := load(ctx, options)
+	if err != nil {
+		return aws.Config{}, redactLoadError(err)
+	}
+	return cfg, nil
+}
+
+func load(ctx context.Context, options Options) (aws.Config, error) {
 	if options.Profile == "" {
 		// An empty region leaves the default chain's region in place.
-		return awscfg.LoadDefaultConfig(ctx, withBoundedHTTPClient(), awscfg.WithRegion(options.Region))
+		return awscfg.LoadDefaultConfig(ctx, withBoundedHTTPClient(), withSafeContainerCredentialErrors(), awscfg.WithRegion(options.Region))
 	}
 
 	profile, err := loadSharedProfile(ctx, options.Profile)
@@ -103,6 +111,7 @@ func Load(ctx context.Context, options Options) (aws.Config, error) {
 	settings := profileSettings{profile: profile, region: region}
 	loadOptions := []func(*awscfg.LoadOptions) error{
 		withBoundedHTTPClient(),
+		withSafeContainerCredentialErrors(),
 		awscfg.WithSharedConfigProfile(options.Profile),
 		awscfg.WithRegion(region),
 	}

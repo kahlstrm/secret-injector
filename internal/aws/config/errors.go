@@ -4,7 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
+	"slices"
 
+	awscfg "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/credentials/endpointcreds"
 	"github.com/aws/aws-sdk-go-v2/credentials/processcreds"
 	"github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
@@ -91,6 +95,10 @@ func describeCredentialFailure(err error) string {
 	if errors.As(err, &processErr) {
 		return "the credential_process command failed or did not print usable credentials"
 	}
+	var endpointErr *containerCredentialsError
+	if errors.As(err, &endpointErr) {
+		return endpointErr.Error()
+	}
 
 	// A source can call another, as a role assumed with instance credentials
 	// does. The innermost request is the one that failed first.
@@ -116,4 +124,79 @@ func describeCredentialFailure(err error) string {
 	default:
 		return what + " failed"
 	}
+}
+
+// containerCredentialsEndpoint names the endpoint by the settings that select it.
+const containerCredentialsEndpoint = "the AWS container credentials endpoint (AWS_CONTAINER_CREDENTIALS_FULL_URI or AWS_CONTAINER_CREDENTIALS_RELATIVE_URI)"
+
+// withSafeContainerCredentialErrors replaces the text of every error the
+// container credentials endpoint client returns. The SDK's errors for it quote
+// what the endpoint answered: the whole body of a plain-text error response,
+// fields of a response it cannot decode, and, when the request cannot be sent,
+// the configured URL with its path and query. The endpoint is where the
+// credentials come from and its URL can carry a token, so none of that may be
+// printed.
+//
+// The replacement happens outside the client's retries, and the SDK's error
+// stays reachable through Unwrap.
+func withSafeContainerCredentialErrors() func(*awscfg.LoadOptions) error {
+	redact := middleware.InitializeMiddlewareFunc("RedactContainerCredentialErrors", func(
+		ctx context.Context, in middleware.InitializeInput, next middleware.InitializeHandler,
+	) (middleware.InitializeOutput, middleware.Metadata, error) {
+		out, metadata, err := next.HandleInitialize(ctx, in)
+		if err != nil {
+			err = &containerCredentialsError{err: err}
+		}
+		return out, metadata, err
+	})
+	return awscfg.WithEndpointCredentialOptions(func(options *endpointcreds.Options) {
+		options.APIOptions = append(slices.Clone(options.APIOptions), func(stack *middleware.Stack) error {
+			return stack.Initialize.Add(redact, middleware.Before)
+		})
+	})
+}
+
+type containerCredentialsError struct {
+	err error
+}
+
+func (e *containerCredentialsError) Unwrap() error { return e.err }
+
+func (e *containerCredentialsError) Error() string {
+	var status interface{ HTTPStatusCode() int }
+	if errors.As(e.err, &status) && status.HTTPStatusCode() != 0 {
+		return fmt.Sprintf("%s answered with HTTP status %d", containerCredentialsEndpoint, status.HTTPStatusCode())
+	}
+	var sendErr *smithyhttp.RequestSendError
+	if errors.As(e.err, &sendErr) {
+		return "could not reach " + containerCredentialsEndpoint
+	}
+	return containerCredentialsEndpoint + " did not return usable credentials"
+}
+
+// redactLoadError returns an error from loading AWS configuration in a form
+// that is safe to print. A URL the SDK cannot parse is quoted whole in its
+// error, path and query included, and the one URL it parses while loading is
+// the container credentials endpoint. That text is replaced; err stays
+// reachable through Unwrap.
+//
+// Any other error is returned unchanged. The SDK's other load errors quote the
+// invalid value of a setting, such as a retry mode. Those settings do not hold
+// secrets, and the value is what the reader needs to correct it.
+func redactLoadError(err error) error {
+	var urlErr *url.Error
+	if !errors.As(err, &urlErr) {
+		return err
+	}
+	return &invalidURLError{err: err}
+}
+
+type invalidURLError struct {
+	err error
+}
+
+func (e *invalidURLError) Unwrap() error { return e.err }
+
+func (e *invalidURLError) Error() string {
+	return "an AWS setting holds a URL that is not valid; check AWS_CONTAINER_CREDENTIALS_FULL_URI"
 }
