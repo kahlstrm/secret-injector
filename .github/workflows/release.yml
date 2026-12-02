@@ -90,10 +90,19 @@ jobs:
         with:
           fetch-depth: 0
 
+      # The tag is fetched by name, and a name can be moved between the jobs of
+      # one run. Everything below, the provenance included, describes the
+      # commit this run was started for, so that is the commit that gets built.
       - name: Checkout release tag
         run: |
           git fetch --tags origin
           git checkout "refs/tags/${RELEASE_TAG}"
+          expected=$(git rev-parse "${GITHUB_SHA}^{commit}")
+          actual=$(git rev-parse HEAD)
+          if [[ "$actual" != "$expected" ]]; then
+            echo "Tag ${RELEASE_TAG} points at ${actual}, but this run was started for ${expected}." >&2
+            exit 1
+          fi
 
       - name: Setup Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -132,6 +141,9 @@ jobs:
       # Creates the draft GitHub Release and pushes the GHCR images.
       contents: write
       packages: write
+      # Signs and stores the build provenance attestations.
+      id-token: write
+      attestations: write
     timeout-minutes: 60
     env:
       RELEASE_TAG: ${{ needs.prepare-release.outputs.release-tag }}
@@ -141,10 +153,19 @@ jobs:
         with:
           fetch-depth: 0
 
+      # The tag is fetched by name, and a name can be moved between the jobs of
+      # one run. Everything below, the provenance included, describes the
+      # commit this run was started for, so that is the commit that gets built.
       - name: Checkout release tag
         run: |
           git fetch --tags origin
           git checkout "refs/tags/${RELEASE_TAG}"
+          expected=$(git rev-parse "${GITHUB_SHA}^{commit}")
+          actual=$(git rev-parse HEAD)
+          if [[ "$actual" != "$expected" ]]; then
+            echo "Tag ${RELEASE_TAG} points at ${actual}, but this run was started for ${expected}." >&2
+            exit 1
+          fi
 
       - name: Setup Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -177,15 +198,54 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GORELEASER_CURRENT_TAG: ${{ env.RELEASE_TAG }}
 
+      # The digests the registry returned when GoReleaser pushed the manifests.
+      # A tag can be moved after it is pushed; what was pushed cannot.
+      - id: digests
+        name: Read pushed image digests
+        run: |
+          for variant in "" "-gcp"; do
+            image="ghcr.io/kahlstrm/secret-injector:${RELEASE_TAG#v}${variant}"
+            digest=$(jq -r --arg name "$image" '[.[] | select(.type == "Docker Manifest" and .name == $name) | .extra.Digest] | if length == 1 then .[0] else "" end' dist/artifacts.json)
+            if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "GoReleaser recorded no single digest for $image: '$digest'" >&2
+              exit 1
+            fi
+            echo "image${variant}=${digest}" >> "$GITHUB_OUTPUT"
+          done
+
       - name: Verify published image manifests
+        env:
+          IMAGE_DIGEST: ${{ steps.digests.outputs.image }}
+          IMAGE_GCP_DIGEST: ${{ steps.digests.outputs.image-gcp }}
         run: |
           expected='[["linux","amd64"],["linux","arm64"]]'
-          for image in \
-            "ghcr.io/kahlstrm/secret-injector:${RELEASE_TAG#v}" \
-            "ghcr.io/kahlstrm/secret-injector:${RELEASE_TAG#v}-gcp"; do
+          for digest in "$IMAGE_DIGEST" "$IMAGE_GCP_DIGEST"; do
+            image="ghcr.io/kahlstrm/secret-injector@${digest}"
             actual=$(docker buildx imagetools inspect --raw "$image" | jq -c '[.manifests[] | select(.platform.os != "unknown") | [.platform.os, .platform.architecture]] | sort')
             if [[ "$actual" != "$expected" ]]; then
               echo "Unexpected platforms for $image: $actual" >&2
               exit 1
             fi
           done
+
+      # Provenance ties each artifact to this repository, workflow, and commit,
+      # so a consumer can check where a download came from. checksums.txt alone
+      # sits beside the archives and only detects corruption.
+      - name: Attest release archives
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: dist/checksums.txt
+
+      - name: Attest default image
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/kahlstrm/secret-injector
+          subject-digest: ${{ steps.digests.outputs.image }}
+          push-to-registry: true
+
+      - name: Attest gcp image
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/kahlstrm/secret-injector
+          subject-digest: ${{ steps.digests.outputs.image-gcp }}
+          push-to-registry: true

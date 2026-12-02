@@ -65,6 +65,30 @@ go install -tags gcp github.com/kahlstrm/secret-injector/cmd/secret-injector@lat
 
 Download archives and `checksums.txt` from [GitHub Releases](https://github.com/kahlstrm/secret-injector/releases). Release binaries are available for Linux and macOS on `amd64` and `arm64`, in both [variants](#variants).
 
+### Verifying Downloads
+
+Releases after v0.2.0 carry GitHub build provenance, which records the repository, workflow, and commit an artifact was built from. Check it with the GitHub CLI before trusting a download. Require the release workflow as the signer and the release's commit as the source, so that an attestation made by any other workflow or for any other commit of the repository does not pass:
+
+```sh
+commit=$(gh api repos/kahlstrm/secret-injector/commits/v<version> --jq .sha)
+
+gh attestation verify secret-injector_<version>_linux_amd64.tar.gz \
+  --repo kahlstrm/secret-injector \
+  --signer-workflow kahlstrm/secret-injector/.github/workflows/release.yml \
+  --source-digest "$commit"
+```
+
+Verify an image by its digest and run it by that digest: a tag can be pointed at another image after it has been checked.
+
+```sh
+gh attestation verify oci://ghcr.io/kahlstrm/secret-injector@sha256:<digest> \
+  --repo kahlstrm/secret-injector \
+  --signer-workflow kahlstrm/secret-injector/.github/workflows/release.yml \
+  --source-digest "$commit"
+```
+
+`checksums.txt` is published next to the archives it describes, so on its own it detects a corrupted download, not a replaced one.
+
 ### Container Image
 
 The GHCR image supports `linux/amd64` and `linux/arm64`. It is intended as a binary source for multi-stage builds:

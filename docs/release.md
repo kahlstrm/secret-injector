@@ -11,6 +11,7 @@
 - Container artifacts: GHCR multi-arch image for `linux/amd64` and `linux/arm64`, per variant.
 - Container tags: every release publishes its version without the leading `v`, and the same with a `-gcp` suffix for the `gcp` variant; stable releases also update `latest` and `latest-gcp`, while prereleases do not.
 - Known vulnerabilities: CI runs `govulncheck` on both variants for every pull request, every push to `main`, weekly, and before a release is built. A finding in the standard library means the `toolchain` line in `go.mod` is behind; a finding in a module means it needs an update. Dependabot opens weekly update pull requests for Go modules and for the pinned actions.
+- Provenance: the release job attests every archive in `checksums.txt` and both multi-arch images with GitHub build provenance. Releases up to v0.2.0 have no attestations.
 - Workflow supply chain: third-party actions are pinned to commit SHAs, with the release they correspond to in a trailing comment. Dependabot proposes updates to the pins. The release workflow is read-only except for the job that pushes the tag and the job that publishes.
 - GitHub Releases: created as drafts and published after review.
 - Publication timing: GHCR images are published before the draft GitHub Release is manually published.
@@ -60,7 +61,8 @@ The GitHub Release remains a draft until reviewed, but the GHCR images are avail
 
 1. Verify the published release assets exist in GitHub Releases.
 2. Verify `checksums.txt` is attached.
-3. Verify container image exists:
+3. Verify the provenance of one archive and one image, as described under Verifying Downloads in the README.
+4. Verify container image exists:
 
 ```sh
 docker pull ghcr.io/kahlstrm/secret-injector:0.1.0
@@ -71,8 +73,8 @@ docker pull ghcr.io/kahlstrm/secret-injector:0.1.0-gcp
 docker run --rm ghcr.io/kahlstrm/secret-injector:0.1.0-gcp --version
 ```
 
-4. For stable releases, verify that `latest` and `latest-gcp` resolve to the released version.
-5. Verify copy-from flow with a local Docker build.
+5. For stable releases, verify that `latest` and `latest-gcp` resolve to the released version.
+6. Verify copy-from flow with a local Docker build.
 
 ## If release fails
 
