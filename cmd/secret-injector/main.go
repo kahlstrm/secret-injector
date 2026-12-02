@@ -63,15 +63,130 @@ func main() {
 	}
 }
 
+func init() {
+	// The CLI library answers its own help flag before a command's action runs
+	// and reports success, even when parsing failed after the flag: it drops
+	// the error and every argument it had not reached. `exec --help --unknown
+	// COMMAND` then exits 0 without running the command. Without the library's
+	// flag a parse error is an error, and the commands answer --help
+	// themselves, in answeringHelp and rootAction.
+	cli.HelpFlag = nil
+}
+
 // newRootCmd builds the root command over its subcommands, so tests can run a
-// substituted subcommand under the real root.
+// substituted subcommand under the real root. It gives every command its help
+// flag.
 func newRootCmd(commands ...*cli.Command) *cli.Command {
+	for _, command := range commands {
+		answerHelp(command)
+	}
 	return &cli.Command{
 		Name:                  "secret-injector",
 		Usage:                 "Load secrets from cloud providers into environment variables.",
 		Version:               buildVersion(),
 		EnableShellCompletion: true,
-		Commands:              commands,
+		// The library's help command would take the place of a command that
+		// exec is asked to run under the name "help". rootAction answers
+		// `help` instead.
+		HideHelpCommand: true,
+		// A flag named version keeps the library from adding its own, which it
+		// answers before looking at what follows.
+		Flags: []cli.Flag{
+			helpFlag(),
+			&cli.BoolFlag{Name: "version", Aliases: []string{"v"}, Usage: "print the version", HideDefault: true, Local: true},
+		},
+		Commands: commands,
+		Action:   rootAction,
+		// The commands the library generates for `completion` need the help
+		// flag as well.
+		ConfigureShellCompletionCommand: answerHelp,
+	}
+}
+
+// answerHelp gives command and its subcommands the help flag and the handling
+// of it in answeringHelp.
+func answerHelp(command *cli.Command) {
+	command.Flags = append(command.Flags, helpFlag())
+	command.Action = answeringHelp(command.Action)
+	for _, sub := range command.Commands {
+		answerHelp(sub)
+	}
+}
+
+func helpFlag() cli.Flag {
+	return &cli.BoolFlag{Name: "help", Aliases: []string{"h"}, Usage: "show help", HideDefault: true, Local: true}
+}
+
+// errHelpWithArguments is returned when help or the version is asked for on a
+// command line that also asks for something else.
+var errHelpWithArguments = errors.New(`help and version are only printed when nothing else is asked for; remove the other arguments, or write "--" before a command if the option belongs to it`)
+
+// isHelpWord reports whether arg asks for help the way a command name does.
+func isHelpWord(arg string) bool {
+	return arg == "help" || arg == "h"
+}
+
+// rootAction runs when no subcommand was named: it prints the version or help,
+// and answers `help` and `help COMMAND`.
+func rootAction(ctx context.Context, c *cli.Command) error {
+	args := c.Args().Slice()
+	version, help := c.Bool("version"), c.Bool("help")
+	switch {
+	case version && (help || len(args) > 0):
+		return errHelpWithArguments
+	case version:
+		cli.ShowVersion(c)
+		return nil
+	case len(args) == 0, len(args) == 1 && isHelpWord(args[0]):
+		return cli.ShowRootCommandHelp(c)
+	case len(args) == 2 && isHelpWord(args[0]) && isHelpWord(args[1]):
+		_, err := fmt.Fprintf(c.Root().Writer, "USAGE:\n   %[1]s help [COMMAND]\n\nShows help for %[1]s or for one of its commands.\n", c.Name)
+		return err
+	case len(args) == 2 && isHelpWord(args[0]) && c.Command(args[1]) != nil:
+		return cli.ShowCommandHelp(ctx, c, args[1])
+	case help || isHelpWord(args[0]):
+		return errHelpWithArguments
+	default:
+		return fmt.Errorf("unknown command %q; run `%s help` for the commands", args[0], c.Name)
+	}
+}
+
+// answeringHelp wraps a subcommand's action so that --help, on the subcommand
+// or ahead of it, prints the subcommand's help instead of running it. Help is
+// only printed when the command line asks for nothing else: a caller that sees
+// exit status 0 from `exec COMMAND` takes it to mean the command ran.
+//
+// A subcommand that documents no arguments takes none. It answers `help` and
+// `h` in their place, as the library's help command did, and refuses anything
+// else before it reads a configuration or contacts a backend. For exec those
+// words name the command to run.
+//
+// A subcommand without an action only has subcommands. It prints its help, and
+// answers `help SUBCOMMAND` the way the root command does.
+func answeringHelp(action cli.ActionFunc) cli.ActionFunc {
+	return func(ctx context.Context, c *cli.Command) error {
+		root := c.Root()
+		args := c.Args().Slice()
+		takesArguments := c.ArgsUsage != ""
+		helpWord := !takesArguments && len(args) == 1 && isHelpWord(args[0])
+		// The flag counts wherever it stands: on this command, on the root, or
+		// on a command between them, as in `completion --help bash`.
+		help := slices.ContainsFunc(c.Lineage(), func(command *cli.Command) bool { return command.Bool("help") })
+		switch {
+		case root.Bool("version"):
+			return errHelpWithArguments
+		case action == nil && !help && len(args) == 2 && isHelpWord(args[0]) && c.Command(args[1]) != nil:
+			return cli.ShowCommandHelp(ctx, c, args[1])
+		case help && len(args) > 0 && !helpWord:
+			return errHelpWithArguments
+		case !takesArguments && len(args) > 0 && !helpWord:
+			return fmt.Errorf("%s got an argument it does not take", c.Name)
+		case help || helpWord || action == nil:
+			// Lineage starts with the command itself; its parent follows.
+			return cli.ShowCommandHelp(ctx, c.Lineage()[1], c.Name)
+		default:
+			return action(ctx, c)
+		}
 	}
 }
 
