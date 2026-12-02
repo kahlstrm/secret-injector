@@ -75,7 +75,9 @@ type Options struct {
 
 // NewResolverFromOptions returns a resolver that builds its client on first use,
 // from Application Default Credentials or the configured credentials file.
-func NewResolverFromOptions(opts Options) *Resolver {
+// clientOptions are applied to the client last, so a caller can override how it
+// reaches the API.
+func NewResolverFromOptions(opts Options, clientOptions ...option.ClientOption) *Resolver {
 	return &Resolver{
 		project: opts.Project,
 		newClient: func(ctx context.Context) (secretManagerClient, error) {
@@ -92,6 +94,7 @@ func NewResolverFromOptions(opts Options) *Resolver {
 				}
 				clientOpts = append(clientOpts, option.WithAuthCredentials(creds))
 			}
+			clientOpts = append(clientOpts, clientOptions...)
 
 			// REST, not the default gRPC transport: same generated client and retry
 			// policy, without a connection pool to own.
