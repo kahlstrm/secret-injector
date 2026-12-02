@@ -78,9 +78,10 @@ func fetchCmd() *cli.Command {
 		Usage: "Resolve and print environment variable bindings",
 		Flags: slices.Concat([]cli.Flag{formatFlag}, configFlags(), backendFlags()),
 		Action: func(ctx context.Context, c *cli.Command) error {
-			format := c.String("format")
-			if format != "env" && format != "json" && format != "export" {
-				return fmt.Errorf("unknown format %q: must be env, json, or export", format)
+			// Reject an unknown format before contacting any backend.
+			write, err := valueWriter(c.String("format"))
+			if err != nil {
+				return err
 			}
 
 			registry := newDefaultRegistry(c)
@@ -93,24 +94,48 @@ func fetchCmd() *cli.Command {
 			if err != nil {
 				return err
 			}
-
-			switch format {
-			case "json":
-				enc := json.NewEncoder(os.Stdout)
-				enc.SetIndent("", "  ")
-				return enc.Encode(values)
-			case "export":
-				for _, k := range slices.Sorted(maps.Keys(values)) {
-					fmt.Printf("export %s=%s\n", k, shellQuote(values[k]))
-				}
-			default: // env
-				for _, k := range slices.Sorted(maps.Keys(values)) {
-					fmt.Printf("%s=%s\n", k, values[k])
-				}
-			}
-			return nil
+			return write(os.Stdout, values)
 		},
 	}
+}
+
+// valueWriter returns the function that prints resolved values in format.
+func valueWriter(format string) (func(io.Writer, map[string]string) error, error) {
+	switch format {
+	case "env":
+		return writeEnv, nil
+	case "json":
+		return func(w io.Writer, values map[string]string) error {
+			return writeIndentedJSON(w, values)
+		}, nil
+	case "export":
+		return writeExport, nil
+	default:
+		return nil, fmt.Errorf("unknown format %q: must be env, json, or export", format)
+	}
+}
+
+// writeEnv prints raw KEY=VALUE lines, sorted by key. Write errors are ignored.
+func writeEnv(w io.Writer, values map[string]string) error {
+	for _, k := range slices.Sorted(maps.Keys(values)) {
+		fmt.Fprintf(w, "%s=%s\n", k, values[k])
+	}
+	return nil
+}
+
+// writeExport prints POSIX shell export statements, sorted by key. Write errors
+// are ignored.
+func writeExport(w io.Writer, values map[string]string) error {
+	for _, k := range slices.Sorted(maps.Keys(values)) {
+		fmt.Fprintf(w, "export %s=%s\n", k, shellQuote(values[k]))
+	}
+	return nil
+}
+
+func writeIndentedJSON(w io.Writer, v any) error {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
 }
 
 // execCmd returns the `exec` subcommand that loads secrets and executes a command.
@@ -186,7 +211,7 @@ func withoutSetEnv(secrets config.Secrets) config.Secrets {
 func validateCmd() *cli.Command {
 	debugFlag := &cli.BoolFlag{
 		Name:  "debug",
-		Usage: "print parsed config in original JSON shape",
+		Usage: "print the parsed config as JSON, with rendered refs",
 	}
 	return &cli.Command{
 		Name:  "validate",
@@ -198,9 +223,7 @@ func validateCmd() *cli.Command {
 				return err
 			}
 			if c.Bool("debug") {
-				if err := printConfigAsInputShape(os.Stdout, cfg); err != nil {
-					return err
-				}
+				return writeIndentedJSON(os.Stdout, cfg)
 			}
 			return nil
 		},
@@ -285,11 +308,4 @@ func mergeEnv(current []string, secrets map[string]string) []string {
 // This produces output safe for POSIX shell sourcing.
 func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
-
-// printConfigAsInputShape emits the parsed config in the original JSON input shape.
-func printConfigAsInputShape(w io.Writer, cfg config.Config) error {
-	enc := json.NewEncoder(w)
-	enc.SetIndent("", "  ")
-	return enc.Encode(cfg)
 }

@@ -244,16 +244,21 @@ func TestValidateCmd_WithVarSubstitution(t *testing.T) {
 	assert.Empty(t, stderr)
 }
 
-func TestPrintConfigAsInputShape_IncludesOptionalOnEntry(t *testing.T) {
-	var output bytes.Buffer
-	cfg := config.Config{Secrets: config.Secrets{
-		"API_KEY": {Source: "aws_ssm", Ref: "/app/api-key", Optional: true},
-	}}
+func TestValidateCmd_DebugPrintsOptionalOnEntry(t *testing.T) {
+	cmd := &cli.Command{Commands: []*cli.Command{validateCmd()}}
 
-	err := printConfigAsInputShape(&output, cfg)
+	stdout, stderr, err := captureOutput(t, func() error {
+		return cmd.Run(context.Background(), []string{
+			"app",
+			"validate",
+			"--config", `{"secrets":{"API_KEY":{"source":"aws_ssm","ref":"/app/api-key","optional":true}}}`,
+			"--debug",
+		})
+	})
 
 	require.NoError(t, err)
-	assert.JSONEq(t, `{"secrets":{"API_KEY":{"source":"aws_ssm","ref":"/app/api-key","optional":true}}}`, output.String())
+	assert.JSONEq(t, `{"secrets":{"API_KEY":{"source":"aws_ssm","ref":"/app/api-key","optional":true}}}`, stdout)
+	assert.Empty(t, stderr)
 }
 
 func TestValidateCmd_AllowsUnusedVar(t *testing.T) {
