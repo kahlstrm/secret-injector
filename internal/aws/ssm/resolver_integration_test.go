@@ -83,4 +83,52 @@ func TestIntegration_SSMResolverContract(t *testing.T) {
 		require.Len(t, warnings, 1)
 		assert.Contains(t, warnings[0], "forced batch failure")
 	})
+
+	// A response reports the bare parameter name, so refs that select versions
+	// or labels of one parameter, or name it by ARN, must not overwrite each other.
+	t.Run("resolves refs to one parameter separately", func(t *testing.T) {
+		const name = "/it/resolver-contract/versioned"
+		var arn string
+		for _, value := range []string{"version-1", "version-2", "version-3"} {
+			_, err := client.PutParameter(ctx, &awsssm.PutParameterInput{
+				Name:      aws.String(name),
+				Type:      ssmtypes.ParameterTypeSecureString,
+				Value:     aws.String(value),
+				Overwrite: aws.Bool(true),
+			})
+			require.NoError(t, err)
+		}
+		_, err := client.LabelParameterVersion(ctx, &awsssm.LabelParameterVersionInput{
+			Name:             aws.String(name),
+			ParameterVersion: aws.Int64(2),
+			Labels:           []string{"stable"},
+		})
+		require.NoError(t, err)
+		current, err := client.GetParameter(ctx, &awsssm.GetParameterInput{Name: aws.String(name)})
+		require.NoError(t, err)
+		arn = aws.ToString(current.Parameter.ARN)
+		require.NotEmpty(t, arn)
+
+		want := map[string]string{
+			name:             "version-3",
+			name + ":1":      "version-1",
+			name + ":stable": "version-2",
+			arn:              "version-3",
+			arn + ":2":       "version-2",
+		}
+		refs := append(slices.Collect(maps.Keys(want)), name+":99", name+":nolabel")
+
+		paths := map[string]resolvercontract.ResolveFunc{
+			"default":  NewResolverFromAWSConfig(cfg, nil).Resolve,
+			"fallback": NewResolver(batchFailingClient{ssmClient: client}, nil).Resolve,
+		}
+		for path, resolve := range paths {
+			t.Run(path, func(t *testing.T) {
+				actual, err := resolve(t.Context(), refs)
+
+				require.NoError(t, err)
+				assert.Equal(t, want, actual)
+			})
+		}
+	})
 }

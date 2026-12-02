@@ -97,7 +97,7 @@ func (r *Resolver) resolveEach(ctx context.Context, refs []string, batchErr erro
 // batch error cancels the batches still in flight, skips the ones not yet
 // started, and is returned.
 func (r *Resolver) resolveBatched(ctx context.Context, refs []string) (map[string]string, error) {
-	chunks := slices.Collect(slices.Chunk(refs, ssmBatchMax))
+	chunks := batchRefs(refs)
 	// Each batch writes only its own slot, so results need no lock and merge
 	// in the same order however the batches interleave.
 	results := make([][]ssmtypes.Parameter, len(chunks))
@@ -125,17 +125,19 @@ func (r *Resolver) resolveBatched(ctx context.Context, refs []string) (map[strin
 	}
 
 	values := make(map[string]string, len(refs))
-	for _, params := range results {
-		for _, p := range params {
-			if p.Name != nil && p.Value != nil {
-				values[aws.ToString(p.Name)] = aws.ToString(p.Value)
-			}
+	for i, params := range results {
+		if err := assignParameters(values, chunks[i], params); err != nil {
+			return nil, err
 		}
 	}
 	return values, nil
 }
 
+// isParameterNotFound reports whether GetParameter failed because the parameter,
+// or the version or label a ref selects, does not exist. A batch call reports
+// both as invalid parameters instead of failing.
 func isParameterNotFound(err error) bool {
 	var notFound *ssmtypes.ParameterNotFound
-	return errors.As(err, &notFound)
+	var versionNotFound *ssmtypes.ParameterVersionNotFound
+	return errors.As(err, &notFound) || errors.As(err, &versionNotFound)
 }

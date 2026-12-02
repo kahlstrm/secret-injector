@@ -163,10 +163,10 @@ Flags take precedence over their environment variables. Without an injector-spec
 
 | Source | Accepted ref | AWS API access |
 | --- | --- | --- |
-| `aws_ssm` | Parameter name or ARN | `ssm:GetParameters`; fallback may use `ssm:GetParameter` |
+| `aws_ssm` | Parameter name or ARN, optionally followed by `:version` or `:label` | `ssm:GetParameters`; fallback may use `ssm:GetParameter` |
 | `aws_secretsmanager` | Secret name, ARN, or partial ARN | `secretsmanager:BatchGetSecretValue`; fallback may use `secretsmanager:GetSecretValue` |
 
-SSM parameters are requested with decryption enabled. Secrets Manager supports `SecretString`; binary secrets are rejected. Customer-managed KMS keys may also require `kms:Decrypt`.
+SSM parameters are requested with decryption enabled. A ref that selects a version or label which does not exist is treated like a missing parameter. Refs to the same parameter, such as its name, a pinned version, and its ARN, are fetched in separate requests so each binding receives the value it asked for. Secrets Manager supports `SecretString`; binary secrets are rejected. Customer-managed KMS keys may also require `kms:Decrypt`.
 
 ### Google Secret Manager
 

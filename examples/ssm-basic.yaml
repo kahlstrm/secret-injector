@@ -4,7 +4,7 @@ secrets:
     ref: /app/prod/db/password
   REDIS_PASSWORD:
     source: aws_ssm
-    ref: /app/prod/cache:password
+    ref: /app/prod/cache/password
   API_TOKEN:
     source: aws_ssm
     ref: /services/payments/prod/api/token
