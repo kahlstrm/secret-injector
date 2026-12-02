@@ -294,6 +294,22 @@ func TestIntegration_FetchWithTemplateRefs(t *testing.T) {
 	assert.Empty(t, stderr)
 }
 
+// An optional entry whose ref does not exist is left out with a warning on
+// stderr; the command still succeeds and prints the rest.
+func TestIntegration_FetchWarnsAboutMissingOptionalSecret(t *testing.T) {
+	ctx := context.Background()
+	client := awsssm.NewFromConfig(testLS.MustAWSConfig(t, ctx))
+	seedParameter(t, ctx, client, "/fetch-optional/present", "present-value")
+
+	configJSON := `{"secrets":{"PRESENT":{"source":"aws_ssm","ref":"/fetch-optional/present"},"ABSENT":{"source":"aws_ssm","ref":"/fetch-optional/absent","optional":true}}}`
+
+	stdout, stderr, err := runBinary(t, localstackEnv(t), "fetch", "--config", configJSON)
+
+	require.NoError(t, err, "fetch failed: stderr=%s", stderr)
+	assert.Equal(t, "PRESENT=present-value\n", stdout)
+	assert.Equal(t, "warning: optional secret not found for env \"ABSENT\" (source \"aws_ssm\", ref \"/fetch-optional/absent\")\n", stderr)
+}
+
 func TestIntegration_FetchWithSecretsManager(t *testing.T) {
 	ctx := context.Background()
 	client := awssecretsmanager.NewFromConfig(testLS.MustAWSConfig(t, ctx))
