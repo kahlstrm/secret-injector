@@ -716,8 +716,7 @@ func TestExamples_Validate(t *testing.T) {
 	}
 }
 
-// The config validator keeps its own source list, so a backend can be registered
-// and still be rejected before resolution.
+// Every source the registry provides has to pass validation.
 func TestValidateCmd_AcceptsEveryRegisteredSource(t *testing.T) {
 	registry := loader.Default(nil)
 

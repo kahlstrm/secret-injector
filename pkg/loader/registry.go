@@ -93,8 +93,8 @@ func (r *Registry) ResolveAll(ctx context.Context, cfg cfgpkg.Config) (map[strin
 func (r *Registry) groupBySource(cfg cfgpkg.Config) (map[string]map[string][]envBinding, error) {
 	bySource := make(map[string]map[string][]envBinding)
 	for env, entry := range cfg.Secrets {
-		if !r.hasSource(entry.Source) {
-			return nil, fmt.Errorf("%w: %s", ErrUnknownSource, entry.Source)
+		if err := r.ValidateSource(entry.Source); err != nil {
+			return nil, err
 		}
 		bindingsByRef, ok := bySource[entry.Source]
 		if !ok {
@@ -124,10 +124,9 @@ func (r *Registry) reportMissing(ctx context.Context, source, ref string, bindin
 
 // ValidateSource reports whether the registry can resolve the given source.
 //
-// Commands pass this to config.Load so parsing rejects exactly the sources the
-// registry cannot serve. Without it, config keeps a second list of backends that
-// has to be updated in step, and a backend present in only one of them is either
-// rejected before resolution or accepted and then unresolvable.
+// Pass it to config.Load with config.WithSourceValidator so parsing rejects
+// exactly the sources the registry cannot serve. The registry is the only list
+// of backends; config knows what a source looks like, not which ones exist.
 func (r *Registry) ValidateSource(source string) error {
 	if r.hasSource(source) {
 		return nil

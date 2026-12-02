@@ -86,9 +86,14 @@ func TestRegistry_ResolveAll_UnknownSource(t *testing.T) {
 		"A": {Source: "unknown", Ref: "/p1"},
 	}}
 
-	reg := New(nil)
-	_, err := reg.ResolveAll(context.Background(), cfg)
+	provider := &fakeProvider{source: "custom", resolver: &fakeResolver{}}
+	_, err := New(nil, provider).ResolveAll(context.Background(), cfg)
+
+	// A config loaded without a source validator reaches ResolveAll unchecked,
+	// so this is where its author learns which sources exist.
 	require.ErrorIs(t, err, ErrUnknownSource)
+	assert.EqualError(t, err, `unknown source "unknown": supported sources are 'custom'`)
+	assert.Equal(t, 0, provider.buildCount)
 }
 
 func TestRegistry_ResolveAll_ResolverErrorNamesSource(t *testing.T) {

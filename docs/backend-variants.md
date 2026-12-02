@@ -117,9 +117,9 @@ The split is in place for the one backend that needs it:
 | `secret-injector` | none | 14.70 MiB | 20 MiB |
 | `secret-injector-gcp` | `gcp` | 21.98 MiB | 25 MiB |
 
-- `pkg/loader`, `pkg/config`, and `cmd/secret-injector` each pair a `//go:build gcp`
-  file with a `//go:build !gcp` one, so the provider, the fallback source list, and
-  the `--gcp-*` flags are present or absent together.
+- `pkg/loader` and `cmd/secret-injector` each pair a `//go:build gcp` file with a
+  `//go:build !gcp` one, so the provider and the `--gcp-*` flags are present or
+  absent together.
 - An untagged binary given a `gcp_secretmanager` config fails validation with
   `environment variable "API_KEY": unknown source "gcp_secretmanager": supported sources are 'aws_secretsmanager', 'aws_ssm'`.
 - GoReleaser builds both variants. Archives are `secret-injector_*` and

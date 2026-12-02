@@ -270,15 +270,17 @@ import (
 	"github.com/kahlstrm/secret-injector/pkg/loader"
 )
 
+registry := loader.Default(nil)
+
 cfg, err := config.Load(
 	reader,
 	config.WithVars(map[string]string{"STAGE": "prod"}),
+	config.WithSourceValidator(registry.ValidateSource),
 )
 if err != nil {
 	return err
 }
 
-registry := loader.Default(nil)
 secrets, err := registry.ResolveAll(ctx, cfg)
 ```
 

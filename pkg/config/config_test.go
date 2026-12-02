@@ -76,7 +76,12 @@ func TestLoad(t *testing.T) {
 			want:  Secrets{"API_TOKEN": {Source: "custom_provider", Ref: "my/service/token"}},
 		},
 		{
-			name:  "nil source validator disables the membership check",
+			name:  "any well-formed source loads without a source validator",
+			input: `{"secrets": {"API_TOKEN": {"source": "custom_provider", "ref": "my/service/token"}}}`,
+			want:  Secrets{"API_TOKEN": {Source: "custom_provider", Ref: "my/service/token"}},
+		},
+		{
+			name:  "nil source validator is the same as none",
 			input: `{"secrets": {"API_TOKEN": {"source": "custom_provider", "ref": "my/service/token"}}}`,
 			opts:  []LoadOption{WithSourceValidator(nil)},
 			want:  Secrets{"API_TOKEN": {Source: "custom_provider", Ref: "my/service/token"}},
@@ -117,7 +122,6 @@ func TestLoad_Errors(t *testing.T) {
 		{name: "missing source", input: `{"secrets": {"X": {"ref": "/x"}}}`, errContains: `empty source for environment variable "X"`},
 		{name: "invalid source", input: `{"secrets": {"X": {"source": "custom-provider", "ref": "/x"}}}`, errContains: "invalid source"},
 		{name: "uppercase source", input: `{"secrets": {"X": {"source": "AWS_SSM", "ref": "/x"}}}`, errContains: "invalid source"},
-		{name: "unsupported source", input: `{"secrets": {"X": {"source": "sm", "ref": "/x"}}}`, errContains: "unsupported source"},
 		{name: "source validator rejects the source", input: `{"secrets": {"X": {"source": "aws_ssm", "ref": "/x"}}}`, opts: []LoadOption{rejectSource}, errContains: "source rejected"},
 
 		{name: "missing ref", input: `{"secrets": {"X": {"source": "aws_ssm"}}}`, errContains: `empty ref for environment variable "X"`},

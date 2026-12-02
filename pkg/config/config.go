@@ -6,7 +6,6 @@ import (
 	"io"
 	"maps"
 	"regexp"
-	"slices"
 	"strings"
 	"text/template"
 
@@ -34,9 +33,8 @@ type Config struct {
 }
 
 type loadOptions struct {
-	vars               map[string]string
-	sourceValidator    func(string) error
-	hasSourceValidator bool
+	vars            map[string]string
+	sourceValidator func(string) error
 }
 
 // LoadOption configures optional behavior for Load.
@@ -50,12 +48,13 @@ func WithVars(vars map[string]string) LoadOption {
 	}
 }
 
-// WithSourceValidator overrides the source validation used by Load.
-// Passing nil disables source membership validation.
+// WithSourceValidator makes Load reject entries whose source the validator
+// returns an error for, such as loader.Registry.ValidateSource. Without it Load
+// checks only that a source is well formed, and an unknown source is reported
+// when the config is resolved.
 func WithSourceValidator(validator func(string) error) LoadOption {
 	return func(o *loadOptions) {
 		o.sourceValidator = validator
-		o.hasSourceValidator = true
 	}
 }
 
@@ -69,9 +68,6 @@ func Load(r io.Reader, opts ...LoadOption) (Config, error) {
 		if opt != nil {
 			opt(&options)
 		}
-	}
-	if !options.hasSourceValidator {
-		options.sourceValidator = defaultSourceValidator
 	}
 
 	var cfg Config
@@ -128,23 +124,6 @@ func validateEntry(env string, entry Entry, options loadOptions) (Entry, error) 
 	}
 	entry.Ref = ref
 	return entry, nil
-}
-
-// builtinSources is the fallback for callers using Load without a validator. The
-// commands pass the registry's own sources instead, so this is not what the CLI
-// enforces. Sources gated behind a build tag are listed only in builds that link
-// their backend.
-func builtinSources() []string {
-	return slices.Concat([]string{"aws_ssm", "aws_secretsmanager"}, gcpSources)
-}
-
-func defaultSourceValidator(source string) error {
-	sources := builtinSources()
-	if slices.Contains(sources, source) {
-		return nil
-	}
-	quoted := "'" + strings.Join(sources, "', '") + "'"
-	return fmt.Errorf("unsupported source %q: supported sources are %s", source, quoted)
 }
 
 func expandRef(ref string, vars map[string]string) (string, error) {

@@ -367,8 +367,8 @@ func TestIntegration_ValidateRejectsUnknownBackend(t *testing.T) {
 	_, stderr, err := runBinary(t, nil, "validate", "--config", configJSON)
 
 	require.Error(t, err, "validate should reject an unregistered source")
-	// "unknown source" is the registry's wording; pkg/config's own fallback says
-	// "unsupported source", so this fails if validation stops consulting the registry.
+	// The registry writes this message, so it fails if validation stops
+	// consulting the registry.
 	assert.Contains(t, stderr,
 		`unknown source "vault": supported sources are '`+strings.Join(variantSources, "', '")+`'`,
 		"the message should list exactly what this variant registers")
