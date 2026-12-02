@@ -4,22 +4,26 @@ This document provides guidelines for AI coding agents working in the `secret-in
 
 ## Project Overview
 
-**secret-injector** is a Go CLI tool that loads secrets from cloud providers (currently AWS SSM and AWS Secrets Manager) and injects them into environment variables for child processes.
+**secret-injector** is a Go CLI tool that loads secrets from cloud providers (AWS SSM and AWS Secrets Manager, plus Google Secret Manager in builds with the `gcp` tag) and injects them into environment variables for child processes.
 
 ```
 secret-injector/
 ├── cmd/secret-injector/   # CLI entry point (main package)
 ├── pkg/                   # Public libraries (config parsing, loader interfaces)
-│   ├── config/            # JSON config parsing and validation
-│   ├── loader/            # Provider, Resolver, and registry APIs
+│   ├── config/            # YAML/JSON config parsing and validation
+│   ├── loader/            # Provider, Resolver, and registry APIs; built-in providers
 │   └── util/              # Small utility packages
 ├── internal/              # Private implementation details
-│   ├── aws/               # Shared AWS internals and service loaders
+│   ├── aws/               # Shared AWS internals and service resolvers
 │   │   ├── config/        # Shared AWS SDK config loading
-│   │   ├── secretsmanager/# AWS Secrets Manager loader implementation
-│   │   └── ssm/           # AWS SSM loader implementation
-│   └── testutil/          # Test helpers (localstack setup)
-├── examples/              # Sample configurations and demos
+│   │   ├── secretsmanager/# AWS Secrets Manager resolver
+│   │   └── ssm/           # AWS SSM resolver
+│   ├── gcp/
+│   │   └── secretmanager/ # Google Secret Manager resolver (gcp build tag)
+│   └── testutil/          # Test helpers (LocalStack setup, AWS profiles)
+│       └── resolvercontract/ # Contract every backend resolver must pass
+├── docs/                  # Backend variants and release runbook
+├── examples/              # Sample configurations
 └── bin/                   # Build output directory
 ```
 
@@ -63,7 +67,7 @@ Integration tests use the `integration` build tag and require Docker (testcontai
 
 ```bash
 make itest                                                      # Run all
-go test -tags=integration -run TestExecIntegration ./cmd/...    # Run specific
+go test -tags=integration -run TestIntegration_ExecWithSSM ./cmd/...    # Run specific
 ```
 
 ### Go Dependency Updates

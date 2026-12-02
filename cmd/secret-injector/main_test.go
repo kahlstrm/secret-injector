@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -694,6 +695,27 @@ func TestFetchCmd_UnknownFormatSkipsResolution(t *testing.T) {
 	assert.Contains(t, err.Error(), `unknown format "yaml"`)
 	assert.Empty(t, stdout)
 	assert.Zero(t, provider.builds, "no backend should be contacted for an unknown format")
+}
+
+// The files under examples/ are documentation; each has to validate in a
+// variant that links its backends.
+func TestExamples_Validate(t *testing.T) {
+	paths, err := filepath.Glob(filepath.Join("..", "..", "examples", "*"))
+	require.NoError(t, err)
+	require.NotEmpty(t, paths)
+
+	for _, path := range paths {
+		t.Run(filepath.Base(path), func(t *testing.T) {
+			if strings.HasPrefix(filepath.Base(path), "gcp-") && !slices.Contains(variantSources, "gcp_secretmanager") {
+				t.Skip("needs the gcp variant")
+			}
+
+			_, stderr, err := runCommand(validateCmd(), "validate", "--config-file", path, "--var", "STAGE=prod")
+
+			require.NoError(t, err)
+			assert.Empty(t, stderr)
+		})
+	}
 }
 
 // The config validator keeps its own source list, so a backend can be registered

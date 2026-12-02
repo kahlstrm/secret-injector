@@ -1,0 +1,13 @@
+# SSM and Secrets Manager in one configuration, with a templated ref and an
+# optional entry. Validate with: secret-injector validate --config-file examples/aws-mixed.yaml --var STAGE=prod
+secrets:
+  DATABASE_PASSWORD:
+    source: aws_ssm
+    ref: /app/{{.STAGE}}/db/password
+  API_KEY:
+    source: aws_secretsmanager
+    ref: app/{{.STAGE}}/api-key
+  FEATURE_FLAGS_TOKEN:
+    source: aws_secretsmanager
+    ref: app/{{.STAGE}}/feature-flags-token
+    optional: true

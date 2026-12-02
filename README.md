@@ -101,6 +101,8 @@ secrets:
 | `ref` | Yes | Backend-specific parameter or secret identifier |
 | `optional` | No | Skip a missing value with a warning instead of failing; defaults to `false` |
 
+Complete configurations are in [`examples/`](examples).
+
 Required entries fail resolution when their refs are missing. Optional entries are omitted and produce a warning on stderr. Unknown fields, invalid environment variable names, unsupported sources, and empty refs are rejected during validation.
 
 ### Ref Templates
@@ -205,7 +207,7 @@ Use repeatable `--var NAME=VALUE` flags when refs contain templates.
 
 ### Validate
 
-Parse configuration and render ref templates without contacting AWS:
+Parse configuration and render ref templates without contacting any backend:
 
 ```sh
 secret-injector validate --var STAGE=prod
