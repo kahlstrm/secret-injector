@@ -17,10 +17,7 @@ func gcpProviders(gcp GCPOptions) []Provider {
 			source: "gcp_secretmanager",
 			// The resolver has no fallback path, so it reports no warnings.
 			build: func(context.Context, WarningHandler) (Resolver, error) {
-				return gcpsecretmanager.NewResolverFromOptions(gcpsecretmanager.Options{
-					Project:         gcp.Project,
-					CredentialsFile: gcp.CredentialsFile,
-				}), nil
+				return gcpsecretmanager.NewResolverFromOptions(gcpsecretmanager.Options(gcp)), nil
 			},
 		},
 	}

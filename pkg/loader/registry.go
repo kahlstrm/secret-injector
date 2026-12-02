@@ -13,13 +13,15 @@ import (
 )
 
 // AWSOptions configures AWS resolution for the built-in providers.
+// It mirrors the internal AWS options so the two convert directly.
 type AWSOptions struct {
 	Profile string
 	Region  string
 }
 
 // GCPOptions configures Google Secret Manager resolution. The provider is linked
-// only into builds with the gcp tag; other builds ignore these options.
+// only into builds with the gcp tag; other builds ignore these options. It
+// mirrors the internal Secret Manager options so the two convert directly.
 type GCPOptions struct {
 	// Project qualifies bare secret refs. Full resource names ignore it.
 	Project string
@@ -63,10 +65,7 @@ func Default(onWarning WarningHandler, extra ...Provider) *Registry {
 // providers plus any extras.
 func DefaultWithOptions(onWarning WarningHandler, options DefaultOptions, extra ...Provider) *Registry {
 	providers := defaultProviders(func(ctx context.Context) (aws.Config, error) {
-		return awsconfig.Load(ctx, awsconfig.Options{
-			Profile: options.AWS.Profile,
-			Region:  options.AWS.Region,
-		})
+		return awsconfig.Load(ctx, awsconfig.Options(options.AWS))
 	}, options.GCP)
 	providers = append(providers, extra...)
 	return New(onWarning, providers...)
