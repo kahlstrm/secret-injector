@@ -10,6 +10,7 @@
 - Go toolchain: CI and release builds use exactly the version on the `toolchain` line in `go.mod`. The `go` line stays the minimum version supported for library consumers.
 - Container artifacts: GHCR multi-arch image for `linux/amd64` and `linux/arm64`, per variant.
 - Container tags: every release publishes its version without the leading `v`, and the same with a `-gcp` suffix for the `gcp` variant; stable releases also update `latest` and `latest-gcp`, while prereleases do not.
+- Workflow supply chain: third-party actions are pinned to commit SHAs, with the release they correspond to in a trailing comment. Dependabot proposes updates to the pins. The release workflow is read-only except for the job that pushes the tag and the job that publishes.
 - GitHub Releases: created as drafts and published after review.
 - Publication timing: GHCR images are published before the draft GitHub Release is manually published.
 
