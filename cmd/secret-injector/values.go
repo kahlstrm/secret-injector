@@ -23,3 +23,19 @@ func checkEnvFormat(values map[string]string) error {
 	}
 	return fmt.Errorf("cannot print %s in env format: the value contains a line break; use --format=export or --format=json", strings.Join(names, ", "))
 }
+
+// checkEnvValues rejects values no environment can hold. A NUL byte ends a C
+// string, so the kernel refuses the whole environment with a bare "invalid
+// argument" that names no variable. The error lists names only, never values.
+func checkEnvValues(values map[string]string) error {
+	var names []string
+	for _, name := range slices.Sorted(maps.Keys(values)) {
+		if strings.ContainsRune(values[name], 0) {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	return fmt.Errorf("cannot use %s as an environment value: the value contains a NUL byte", strings.Join(names, ", "))
+}

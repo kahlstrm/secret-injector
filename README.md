@@ -103,7 +103,7 @@ secrets:
 
 Complete configurations are in [`examples/`](examples).
 
-Required entries fail resolution when their refs are missing. Optional entries are omitted and produce a warning on stderr. Unknown fields, invalid environment variable names, unsupported sources, and empty refs are rejected during validation.
+A resolved value that contains a NUL byte is rejected by every command, because no environment can hold it. The error names the variable, or for Google Secret Manager the ref, and never the value. Required entries fail resolution when their refs are missing. Optional entries are omitted and produce a warning on stderr. Unknown fields, invalid environment variable names, unsupported sources, and empty refs are rejected during validation.
 
 ### Ref Templates
 

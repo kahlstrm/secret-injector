@@ -110,6 +110,9 @@ func newFetchCmd(newRegistry func(*cli.Command) *loader.Registry) *cli.Command {
 			if err != nil {
 				return err
 			}
+			if err := checkEnvValues(values); err != nil {
+				return err
+			}
 			return write(c.Root().Writer, values)
 		},
 	}
@@ -209,6 +212,10 @@ func newExecCmd(
 				if err != nil {
 					return err
 				}
+			}
+
+			if err := checkEnvValues(secrets); err != nil {
+				return err
 			}
 
 			env := mergeEnv(os.Environ(), secrets)
