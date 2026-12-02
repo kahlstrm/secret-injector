@@ -50,18 +50,18 @@ type Resolver struct {
 	client secretManagerClient
 }
 
-func (l *Resolver) clientFor(ctx context.Context) (secretManagerClient, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
+func (r *Resolver) clientFor(ctx context.Context) (secretManagerClient, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 
-	if l.client != nil {
-		return l.client, nil
+	if r.client != nil {
+		return r.client, nil
 	}
-	client, err := l.newClient(ctx)
+	client, err := r.newClient(ctx)
 	if err != nil {
 		return nil, err
 	}
-	l.client = client
+	r.client = client
 	return client, nil
 }
 
@@ -110,19 +110,19 @@ func NewResolverFromOptions(opts Options, clientOptions ...option.ClientOption) 
 // Resolve accepts a full resource name ("projects/p/secrets/name/versions/1") or a
 // bare name, expanded against the configured project and pinned to latest. Missing
 // secrets are omitted; the registry decides whether that is fatal.
-func (l *Resolver) Resolve(ctx context.Context, refs []string) (map[string]string, error) {
+func (r *Resolver) Resolve(ctx context.Context, refs []string) (map[string]string, error) {
 	unique := uniq.UniqueSorted(refs)
 
 	names := make([]string, len(unique))
 	for i, ref := range unique {
-		name, err := l.resourceName(ref)
+		name, err := r.resourceName(ref)
 		if err != nil {
 			return nil, err
 		}
 		names[i] = name
 	}
 
-	client, err := l.clientFor(ctx)
+	client, err := r.clientFor(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -147,13 +147,13 @@ func (l *Resolver) Resolve(ctx context.Context, refs []string) (map[string]strin
 	return values, nil
 }
 
-func (l *Resolver) resourceName(ref string) (string, error) {
+func (r *Resolver) resourceName(ref string) (string, error) {
 	name := ref
 	if !strings.HasPrefix(name, "projects/") {
-		if l.project == "" {
+		if r.project == "" {
 			return "", fmt.Errorf("%w: %q", ErrProjectRequired, ref)
 		}
-		name = fmt.Sprintf("projects/%s/secrets/%s", l.project, name)
+		name = fmt.Sprintf("projects/%s/secrets/%s", r.project, name)
 	}
 	if !strings.Contains(name, "/versions/") {
 		name += "/versions/latest"

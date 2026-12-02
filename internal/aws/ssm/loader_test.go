@@ -16,7 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// fakeSSMClient implements SSMClient for testing.
+// fakeSSMClient implements ssmClient for testing.
 type fakeSSMClient struct {
 	// Preconfigured behavior/values
 	values             map[string]string

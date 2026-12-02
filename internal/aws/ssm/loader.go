@@ -49,28 +49,28 @@ func NewResolverFromAWSConfig(cfg aws.Config, onWarning func(context.Context, st
 }
 
 // Resolve implements batch-first secret resolution for SSM.
-func (l *Resolver) Resolve(ctx context.Context, refs []string) (map[string]string, error) {
+func (r *Resolver) Resolve(ctx context.Context, refs []string) (map[string]string, error) {
 	// Ensure unique, deterministic refs
 	unique := uniq.UniqueSorted(refs)
 
 	// First attempt: batched GetParameters
-	values, batchErr := l.resolveBatched(ctx, unique)
+	values, batchErr := r.resolveBatched(ctx, unique)
 	if batchErr == nil {
 		return values, nil
 	}
 
 	// Fallback: per-name GetParameter
-	return l.resolveEach(ctx, unique, batchErr)
+	return r.resolveEach(ctx, unique, batchErr)
 }
 
 // resolveEach fetches refs one GetParameter at a time after the batch call
 // failed with batchErr. It tries every ref, returns the first failure, and
 // warns about the fallback only when there was none.
-func (l *Resolver) resolveEach(ctx context.Context, refs []string, batchErr error) (map[string]string, error) {
+func (r *Resolver) resolveEach(ctx context.Context, refs []string, batchErr error) (map[string]string, error) {
 	values := make(map[string]string, len(refs))
 	var firstErr error
 	for _, ref := range refs {
-		out, err := l.client.GetParameter(ctx, &awsssm.GetParameterInput{
+		out, err := r.client.GetParameter(ctx, &awsssm.GetParameterInput{
 			Name:           &ref,
 			WithDecryption: aws.Bool(true),
 		})
@@ -89,8 +89,8 @@ func (l *Resolver) resolveEach(ctx context.Context, refs []string, batchErr erro
 		return nil, firstErr
 	}
 
-	if l.onWarning != nil {
-		l.onWarning(ctx, fmt.Sprintf("GetParameters batch failed: %v; fell back to per-name requests", batchErr))
+	if r.onWarning != nil {
+		r.onWarning(ctx, fmt.Sprintf("GetParameters batch failed: %v; fell back to per-name requests", batchErr))
 	}
 	return values, nil
 }
@@ -98,7 +98,7 @@ func (l *Resolver) resolveEach(ctx context.Context, refs []string, batchErr erro
 // resolveBatched fetches refs in concurrent GetParameters batches. The first
 // batch error cancels the batches still in flight, skips the ones not yet
 // started, and is returned.
-func (l *Resolver) resolveBatched(ctx context.Context, refs []string) (map[string]string, error) {
+func (r *Resolver) resolveBatched(ctx context.Context, refs []string) (map[string]string, error) {
 	chunks := slices.Collect(slices.Chunk(refs, ssmBatchMax))
 	// Each batch writes only its own slot, so results need no lock and merge
 	// in the same order however the batches interleave.
@@ -111,7 +111,7 @@ func (l *Resolver) resolveBatched(ctx context.Context, refs []string) (map[strin
 			if err := gctx.Err(); err != nil {
 				return err
 			}
-			out, err := l.client.GetParameters(gctx, &awsssm.GetParametersInput{
+			out, err := r.client.GetParameters(gctx, &awsssm.GetParametersInput{
 				Names:          chunk,
 				WithDecryption: aws.Bool(true),
 			})
