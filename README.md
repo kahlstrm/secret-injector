@@ -156,6 +156,15 @@ secret-injector exec -- ./myapp
 
 Selecting a profile this way uses its credential chain and isolates secret resolution from ordinary AWS region and configured endpoint environment variables. Ambient static credentials are used only when the profile explicitly selects `Environment` as its credential source; a profile without a credential source can still fall back to container or instance-role credentials. Region and endpoints defined by the selected profile remain available to the injector; the profile must define a region unless `--aws-region` is set. The child process still receives its original environment unchanged.
 
+This isolation keeps a workstation's or a child application's AWS settings from redirecting secret resolution. It is not a boundary against an environment someone else controls. Secret resolution still reads these from the environment when a profile is selected:
+
+- `AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE`, which locate the files the profile is read from.
+- `AWS_CA_BUNDLE`, which adds trusted certificate authorities.
+- `HTTPS_PROXY`, `HTTP_PROXY`, and `NO_PROXY`, which route the requests.
+- Container and instance credential settings, for a profile without a credential source.
+
+Whoever sets those decides which endpoint is trusted and which credentials are used.
+
 | Flag | Environment variable | Description |
 | --- | --- | --- |
 | `--aws-profile` | `SECRET_INJECTOR_AWS_PROFILE` | Shared AWS configuration profile used for secret resolution |
