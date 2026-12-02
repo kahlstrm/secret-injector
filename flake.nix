@@ -25,7 +25,7 @@
           src = ./.;
 
           goSum = ./go.sum;
-          vendorHash = "sha256-267OsWd4QeRuzwTfEKGSqGw+QEVLi9BQLeecTxfrly8=";
+          vendorHash = "sha256-Mdb11uyJf2SFIoLg/t8DDbw7JbfBCrXXMF39cV+Vnus=";
           subPackages = [ "cmd/secret-injector" ];
           doCheck = true;
           env.CGO_ENABLED = 0;

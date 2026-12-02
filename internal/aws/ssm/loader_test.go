@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"sync"
 	"testing"
+	"testing/synctest"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsssm "github.com/aws/aws-sdk-go-v2/service/ssm"
@@ -19,19 +22,33 @@ type fakeSSMClient struct {
 	values             map[string]string
 	getParametersError error
 	getParameterErrors map[string]error
+	// onGetParameters, when set, runs after a batch call is recorded and may
+	// block or fail it.
+	onGetParameters func(ctx context.Context, names []string) error
 
-	// Call records
+	// Call records, guarded by mu since batches run concurrently
+	mu                 sync.Mutex
 	getParametersCalls [][]string
 	getParameterCalls  []string
 }
 
-func (f *fakeSSMClient) GetParameters(_ context.Context, in *awsssm.GetParametersInput, _ ...func(*awsssm.Options)) (*awsssm.GetParametersOutput, error) {
+func (f *fakeSSMClient) GetParameters(ctx context.Context, in *awsssm.GetParametersInput, _ ...func(*awsssm.Options)) (*awsssm.GetParametersOutput, error) {
 	// record a copy of the names slice
 	names := append([]string(nil), in.Names...)
+	f.mu.Lock()
 	f.getParametersCalls = append(f.getParametersCalls, names)
+	f.mu.Unlock()
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if f.getParametersError != nil {
 		return nil, f.getParametersError
+	}
+	if f.onGetParameters != nil {
+		if err := f.onGetParameters(ctx, names); err != nil {
+			return nil, err
+		}
 	}
 
 	out := &awsssm.GetParametersOutput{}
@@ -43,9 +60,15 @@ func (f *fakeSSMClient) GetParameters(_ context.Context, in *awsssm.GetParameter
 	return out, nil
 }
 
-func (f *fakeSSMClient) GetParameter(_ context.Context, in *awsssm.GetParameterInput, _ ...func(*awsssm.Options)) (*awsssm.GetParameterOutput, error) {
+func (f *fakeSSMClient) GetParameter(ctx context.Context, in *awsssm.GetParameterInput, _ ...func(*awsssm.Options)) (*awsssm.GetParameterOutput, error) {
 	name := aws.ToString(in.Name)
+	f.mu.Lock()
 	f.getParameterCalls = append(f.getParameterCalls, name)
+	f.mu.Unlock()
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if err, ok := f.getParameterErrors[name]; ok {
 		return nil, err
 	}
@@ -56,30 +79,140 @@ func (f *fakeSSMClient) GetParameter(_ context.Context, in *awsssm.GetParameterI
 	return &awsssm.GetParameterOutput{Parameter: &ssmtypes.Parameter{Name: aws.String(name), Value: aws.String(v)}}, nil
 }
 
-func TestSSMResolver_BatchChunkingSizes(t *testing.T) {
-	// 23 refs -> 10, 10, 3 batch calls
-	refs := make([]string, 23)
-	values := make(map[string]string, 23)
-	for i := range 23 {
+// numberedRefs returns n refs in sorted order and a value for each.
+func numberedRefs(n int) ([]string, map[string]string) {
+	refs := make([]string, n)
+	values := make(map[string]string, n)
+	for i := range n {
 		refs[i] = fmt.Sprintf("/p%02d", i)
 		values[refs[i]] = "v" + fmt.Sprint(i)
 	}
+	return refs, values
+}
+
+func TestSSMResolver_BatchChunkingSizes(t *testing.T) {
+	// 23 refs -> 10, 10, 3 batch calls
+	refs, values := numberedRefs(23)
 
 	fake := &fakeSSMClient{values: values}
 	l := NewResolver(fake, nil)
 
 	got, err := l.Resolve(context.Background(), refs)
 	require.NoError(t, err)
-	require.Len(t, got, len(refs))
+	assert.Equal(t, values, got)
 
-	// Assert exactly three batch calls with sizes 10, 10, 3
-	require.Len(t, fake.getParametersCalls, 3)
-	assert.Len(t, fake.getParametersCalls[0], 10)
-	assert.Len(t, fake.getParametersCalls[1], 10)
-	assert.Len(t, fake.getParametersCalls[2], 3)
+	// Exactly three batch calls with sizes 10, 10, 3; they run concurrently,
+	// so the order they are recorded in is not fixed.
+	assert.ElementsMatch(t, [][]string{refs[:10], refs[10:20], refs[20:]}, fake.getParametersCalls)
 
 	// No fallback calls on success
 	assert.Empty(t, fake.getParameterCalls)
+}
+
+func TestSSMResolver_BatchesRunConcurrentlyUpToLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// Two batches more than may be in flight at once.
+		refs, values := numberedRefs((ssmBatchConcurrency + 2) * ssmBatchMax)
+
+		release := make(chan struct{})
+		var mu sync.Mutex
+		inFlight, peak := 0, 0
+		fake := &fakeSSMClient{values: values, onGetParameters: func(context.Context, []string) error {
+			mu.Lock()
+			inFlight++
+			peak = max(peak, inFlight)
+			mu.Unlock()
+
+			<-release
+
+			mu.Lock()
+			inFlight--
+			mu.Unlock()
+			return nil
+		}}
+		l := NewResolver(fake, nil)
+
+		var got map[string]string
+		var err error
+		go func() { got, err = l.Resolve(t.Context(), refs) }()
+
+		// Every goroutine is now blocked: the batches in flight on release,
+		// and Resolve on starting the next one.
+		synctest.Wait()
+		assert.Equal(t, ssmBatchConcurrency, inFlight)
+
+		close(release)
+		synctest.Wait()
+
+		require.NoError(t, err)
+		assert.Equal(t, values, got)
+		assert.Equal(t, ssmBatchConcurrency, peak)
+		assert.Len(t, fake.getParametersCalls, ssmBatchConcurrency+2)
+		assert.Empty(t, fake.getParameterCalls)
+	})
+}
+
+func TestSSMResolver_BatchErrorCancelsOtherBatchesAndFallsBack(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// Two batches more than may be in flight at once, so two have not
+		// started when the second batch fails.
+		refs, values := numberedRefs((ssmBatchConcurrency + 2) * ssmBatchMax)
+		failingRef := refs[ssmBatchMax]
+
+		fail := make(chan struct{})
+		var mu sync.Mutex
+		cancelled := 0
+		fake := &fakeSSMClient{values: values, onGetParameters: func(ctx context.Context, names []string) error {
+			if slices.Contains(names, failingRef) {
+				<-fail
+				return errors.New("access denied")
+			}
+			<-ctx.Done()
+			mu.Lock()
+			cancelled++
+			mu.Unlock()
+			return ctx.Err()
+		}}
+
+		var warnings []string
+		warn := func(_ context.Context, msg string) { warnings = append(warnings, msg) }
+		l := NewResolver(fake, warn)
+
+		var got map[string]string
+		var err error
+		go func() { got, err = l.Resolve(t.Context(), refs) }()
+
+		synctest.Wait()
+		close(fail)
+		synctest.Wait()
+
+		// The fallback resolves every ref, in order, on a live context.
+		require.NoError(t, err)
+		assert.Equal(t, values, got)
+		assert.Equal(t, refs, fake.getParameterCalls)
+
+		// The batches in flight were cancelled and the rest never started.
+		assert.Equal(t, ssmBatchConcurrency-1, cancelled)
+		assert.Len(t, fake.getParametersCalls, ssmBatchConcurrency)
+
+		// The warning reports the failure, not the cancellations it caused.
+		require.Len(t, warnings, 1)
+		assert.Contains(t, warnings[0], "access denied")
+	})
+}
+
+func TestSSMResolver_CancelledContextReturnsError(t *testing.T) {
+	refs, values := numberedRefs(23)
+	fake := &fakeSSMClient{values: values}
+	l := NewResolver(fake, nil)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	got, err := l.Resolve(ctx, refs)
+
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Nil(t, got)
 }
 
 func TestSSMResolver_FallbackOnBatchError_WarnsAndSucceeds(t *testing.T) {

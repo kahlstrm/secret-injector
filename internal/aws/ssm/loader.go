@@ -9,6 +9,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsssm "github.com/aws/aws-sdk-go-v2/service/ssm"
 	ssmtypes "github.com/aws/aws-sdk-go-v2/service/ssm/types"
+	"golang.org/x/sync/errgroup"
+
 	"github.com/kahlstrm/secret-injector/pkg/util/uniq"
 )
 
@@ -19,9 +21,10 @@ type ssmClient interface {
 }
 
 // Resolver resolves refs from AWS SSM.
-// It prefers batched GetParameters and falls back to per-name GetParameter
-// when the batch call fails (e.g., due to permissions). If the fallback
-// succeeds, an optional onWarning callback is invoked.
+// It prefers batched GetParameters, fetching batches concurrently, and falls
+// back to per-name GetParameter when a batch call fails (e.g., due to
+// permissions). If the fallback succeeds, an optional onWarning callback is
+// invoked.
 type Resolver struct {
 	client    ssmClient
 	onWarning func(context.Context, string)
@@ -30,6 +33,9 @@ type Resolver struct {
 // GetParameters supports up to 10 names per call
 // https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_GetParameters.html#API_GetParameters_RequestParameters
 const ssmBatchMax = 10
+
+// ssmBatchConcurrency bounds how many GetParameters calls are in flight at once.
+const ssmBatchConcurrency = 4
 
 // NewResolver constructs an SSM resolver with an injected client.
 // onWarning is optional and may be nil.
@@ -48,25 +54,7 @@ func (l *Resolver) Resolve(ctx context.Context, refs []string) (map[string]strin
 	unique := uniq.UniqueSorted(refs)
 
 	// First attempt: batched GetParameters
-	values := make(map[string]string, len(unique))
-	var batchErr error
-
-	for chunk := range slices.Chunk(unique, ssmBatchMax) {
-		out, err := l.client.GetParameters(ctx, &awsssm.GetParametersInput{
-			Names:          chunk,
-			WithDecryption: aws.Bool(true),
-		})
-		if err != nil {
-			batchErr = err
-			break
-		}
-		for _, p := range out.Parameters {
-			if p.Name != nil && p.Value != nil {
-				values[aws.ToString(p.Name)] = aws.ToString(p.Value)
-			}
-		}
-	}
-
+	values, batchErr := l.resolveBatched(ctx, unique)
 	if batchErr == nil {
 		return values, nil
 	}
@@ -101,6 +89,48 @@ func (l *Resolver) Resolve(ctx context.Context, refs []string) (map[string]strin
 		return fallbackValues, nil
 	}
 	return nil, firstErr
+}
+
+// resolveBatched fetches refs in concurrent GetParameters batches. The first
+// batch error cancels the batches still in flight, skips the ones not yet
+// started, and is returned.
+func (l *Resolver) resolveBatched(ctx context.Context, refs []string) (map[string]string, error) {
+	chunks := slices.Collect(slices.Chunk(refs, ssmBatchMax))
+	// Each batch writes only its own slot, so results need no lock and merge
+	// in the same order however the batches interleave.
+	results := make([][]ssmtypes.Parameter, len(chunks))
+
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(ssmBatchConcurrency)
+	for i, chunk := range chunks {
+		g.Go(func() error {
+			if err := gctx.Err(); err != nil {
+				return err
+			}
+			out, err := l.client.GetParameters(gctx, &awsssm.GetParametersInput{
+				Names:          chunk,
+				WithDecryption: aws.Bool(true),
+			})
+			if err != nil {
+				return err
+			}
+			results[i] = out.Parameters
+			return nil
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return nil, err
+	}
+
+	values := make(map[string]string, len(refs))
+	for _, params := range results {
+		for _, p := range params {
+			if p.Name != nil && p.Value != nil {
+				values[aws.ToString(p.Name)] = aws.ToString(p.Value)
+			}
+		}
+	}
+	return values, nil
 }
 
 func isParameterNotFound(err error) bool {
