@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"hash/crc32"
 	"log/slog"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -34,6 +35,30 @@ var silentLogger = slog.New(slog.DiscardHandler)
 
 // ErrProjectRequired indicates a short ref was used without a configured project.
 var ErrProjectRequired = errors.New("gcp project required to resolve short secret refs")
+
+// ErrInvalidRef indicates a ref that does not name exactly one secret version.
+var ErrInvalidRef = errors.New("invalid secret manager ref")
+
+// ErrRegionalRef indicates a ref to a regional secret. Those are served only by
+// their region's endpoint, which this resolver does not use: sent to the global
+// endpoint, the request fails or, worse, reads as "not found" for an optional
+// secret.
+var ErrRegionalRef = errors.New("regional secrets are not supported")
+
+// ErrInvalidProject indicates a configured project that is not one project ID.
+var ErrInvalidProject = errors.New("invalid gcp project")
+
+// projectSegment matches one project ID, including numeric and domain-scoped
+// ("example.com:project") ones.
+const projectSegment = `[A-Za-z0-9][A-Za-z0-9.:_-]*`
+
+var projectPattern = regexp.MustCompile(`^` + projectSegment + `$`)
+
+// resourceNamePattern matches a secret version name. Its group captures the
+// location segment of a regional name.
+var resourceNamePattern = regexp.MustCompile(
+	`^projects/` + projectSegment + `/(locations/[A-Za-z0-9-]+/)?secrets/[A-Za-z0-9_-]+/versions/[A-Za-z0-9_-]+$`,
+)
 
 // ErrPayloadCorrupt indicates the payload failed its CRC32C integrity check.
 var ErrPayloadCorrupt = errors.New("secret payload failed checksum verification")
@@ -168,10 +193,24 @@ func (r *Resolver) resourceName(ref string) (string, error) {
 		if r.project == "" {
 			return "", fmt.Errorf("%w: %q", ErrProjectRequired, ref)
 		}
+		// Checked on its own so the error blames the project, not the ref.
+		if !projectPattern.MatchString(r.project) {
+			return "", fmt.Errorf("%w: %q", ErrInvalidProject, r.project)
+		}
 		name = fmt.Sprintf("projects/%s/secrets/%s", r.project, name)
 	}
 	if !strings.Contains(name, "/versions/") {
 		name += "/versions/latest"
+	}
+	// The name becomes part of a request path. Anything but one well-formed
+	// secret version, such as a ".." segment or an extra path element from a
+	// substituted ref variable, could address a different resource.
+	match := resourceNamePattern.FindStringSubmatch(name)
+	if match == nil {
+		return "", fmt.Errorf("%w: %q", ErrInvalidRef, ref)
+	}
+	if match[1] != "" {
+		return "", fmt.Errorf("%w: %q", ErrRegionalRef, ref)
 	}
 	return name, nil
 }

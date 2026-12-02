@@ -69,6 +69,9 @@ func Load(r io.Reader, opts ...LoadOption) (Config, error) {
 			opt(&options)
 		}
 	}
+	if err := checkVars(options.vars); err != nil {
+		return Config{}, err
+	}
 
 	var cfg Config
 	dec := yaml.NewDecoder(r)

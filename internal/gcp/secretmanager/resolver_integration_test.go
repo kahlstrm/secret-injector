@@ -92,6 +92,17 @@ func TestIntegration_SecretManagerResolverContract(t *testing.T) {
 		require.ErrorIs(t, err, ErrProjectRequired)
 	})
 
+	// A ref rendered from an untrusted variable must not steer the request to
+	// another resource. The name is sent as part of the request path, and how a
+	// server treats ".." there is not something to depend on.
+	t.Run("rejects a ref that does not name one secret version", func(t *testing.T) {
+		const traversal = "resolver-contract-gsm-p1/../resolver-contract-gsm-p2"
+
+		_, err := NewResolverFromOptions(Options{Project: project}, fakeServer...).Resolve(t.Context(), []string{traversal})
+
+		require.ErrorIs(t, err, ErrInvalidRef)
+	})
+
 	t.Run("resolves a bare ref and its full resource name to one value", func(t *testing.T) {
 		const bare = "resolver-contract-gsm-p1"
 		full := "projects/" + project + "/secrets/" + bare + "/versions/latest"

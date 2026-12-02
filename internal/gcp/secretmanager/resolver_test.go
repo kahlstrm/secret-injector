@@ -139,6 +139,95 @@ func TestResolve(t *testing.T) {
 	}
 }
 
+func TestResolveRejectsRefsThatDoNotNameOneSecretVersion(t *testing.T) {
+	refs := []string{
+		"app-x/../../../other-project/secrets/target",
+		"projects/p/secrets/app/../../../q/secrets/target",
+		"projects/p/secrets/app/versions/1/extra",
+		"projects/p/secrets/app/versions/",
+		"projects/p/secrets//versions/1",
+		"projects/p/secrets/a b/versions/1",
+		"projects/p/secrets/app?alt=media/versions/1",
+		"projects/p/secrets/app%2F..%2Fother/versions/1",
+		"projects/p/topics/app/versions/1",
+		"projects/../secrets/app/versions/1",
+		"nested/name",
+		"name:access",
+	}
+	for _, ref := range refs {
+		client := &fakeClient{}
+
+		_, err := newResolverWithClient(client, "p").Resolve(context.Background(), []string{"fine", ref})
+
+		require.ErrorIs(t, err, ErrInvalidRef, ref)
+		assert.Empty(t, client.requested, "no request may be sent when any ref is invalid: %s", ref)
+	}
+}
+
+func TestResolveAcceptsEveryResourceNameShape(t *testing.T) {
+	refs := map[string]string{
+		"name":            "projects/p/secrets/name/versions/latest",
+		"Na_me-2":         "projects/p/secrets/Na_me-2/versions/latest",
+		"name/versions/7": "projects/p/secrets/name/versions/7",
+		"projects/123456789/secrets/name/versions/my-alias": "projects/123456789/secrets/name/versions/my-alias",
+		"projects/example.com:proj/secrets/name":            "projects/example.com:proj/secrets/name/versions/latest",
+	}
+	for ref, want := range refs {
+		client := &fakeClient{values: map[string]string{want: "value"}}
+
+		got, err := newResolverWithClient(client, "p").Resolve(context.Background(), []string{ref})
+
+		require.NoError(t, err, ref)
+		assert.Equal(t, map[string]string{ref: "value"}, got)
+		assert.Equal(t, []string{want}, client.requested)
+	}
+}
+
+// A regional secret lives only on its region's endpoint. Asking the global one
+// must not be attempted: an optional secret would read as missing.
+func TestResolveRejectsRegionalRefs(t *testing.T) {
+	for _, ref := range []string{
+		"projects/p/locations/europe-north1/secrets/name",
+		"projects/p/locations/us-east1/secrets/n/versions/2",
+	} {
+		client := &fakeClient{}
+
+		_, err := newResolverWithClient(client, "p").Resolve(context.Background(), []string{"fine", ref})
+
+		require.ErrorIs(t, err, ErrRegionalRef, ref)
+		assert.Empty(t, client.requested, "no request may be sent: %s", ref)
+	}
+}
+
+// The project qualifies bare refs as one path segment. A value that is more
+// than that would point every bare ref somewhere else.
+func TestResolveRejectsProjectThatIsNotOneSegment(t *testing.T) {
+	for _, project := range []string{
+		"p/locations/europe-north1",
+		"p/secrets/other/versions/1#",
+		"../p",
+		"p q",
+		"-p",
+	} {
+		client := &fakeClient{}
+
+		_, err := newResolverWithClient(client, project).Resolve(context.Background(), []string{"name"})
+
+		require.ErrorIs(t, err, ErrInvalidProject, project)
+		assert.Empty(t, client.requested, "no request may be sent: %s", project)
+	}
+
+	t.Run("a full resource name does not use the project", func(t *testing.T) {
+		const ref = "projects/other/secrets/name/versions/1"
+		client := &fakeClient{values: map[string]string{ref: "value"}}
+
+		got, err := newResolverWithClient(client, "p/locations/europe-north1").Resolve(context.Background(), []string{ref})
+
+		require.NoError(t, err)
+		assert.Equal(t, map[string]string{ref: "value"}, got)
+	})
+}
+
 func TestResolveShortRefWithoutProject(t *testing.T) {
 	resolver := newResolverWithClient(&fakeClient{}, "")
 

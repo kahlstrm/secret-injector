@@ -125,7 +125,9 @@ secret-injector validate \
   --var AWS_REGION=eu-west-1
 ```
 
-Missing template variables and refs that become empty after rendering fail validation. Environment variables are not imported into template data automatically; pass them explicitly, for example `--var AWS_REGION="$AWS_REGION"`.
+Missing template variables and refs that become empty after rendering fail validation. A `--var` value that contains a control character or a `..` path segment is rejected. Environment variables are not imported into template data automatically; pass them explicitly, for example `--var AWS_REGION="$AWS_REGION"`.
+
+Values are inserted into refs as given. Treat them as part of the secret's address: a value taken from a branch name, a tenant ID, or any other input the operator does not control decides which secret is read, within what the injector's credentials allow. On AWS, where names are hierarchical, a value containing `/` selects a deeper path. Validate such input before passing it, for example against a list of known stages.
 
 ## AWS Setup
 
@@ -182,7 +184,7 @@ secrets:
     ref: projects/my-project/secrets/api-key/versions/3
 ```
 
-Refs are either a bare secret name, qualified by `--gcp-project` and pinned to the latest version, or a full resource name. A ref without a `/versions/` suffix resolves `latest`.
+Refs are either a bare secret name, qualified by `--gcp-project` and pinned to the latest version, or a full resource name. A ref without a `/versions/` suffix resolves `latest`. A ref that does not come out as exactly one secret version name, for instance because a substituted variable added a path segment, is rejected before any request is sent. The same goes for a `--gcp-project` value that is more than one project ID. Regional secrets (`projects/<project>/locations/<location>/secrets/...`) are not supported and are rejected: they are served only by their region's endpoint.
 
 | Flag | Environment variable | Description |
 | --- | --- | --- |
