@@ -211,7 +211,7 @@ Parse configuration and render ref templates without contacting AWS:
 secret-injector validate --var STAGE=prod
 ```
 
-Add `--debug` to print the parsed configuration with rendered refs. It does not print resolved secret values.
+Add `--print` to print the parsed configuration as JSON with rendered refs. It does not print resolved secret values. `--debug` is accepted as an alias.
 
 ### Fetch
 

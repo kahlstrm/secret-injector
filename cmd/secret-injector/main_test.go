@@ -244,21 +244,19 @@ func TestValidateCmd_WithVarSubstitution(t *testing.T) {
 	assert.Empty(t, stderr)
 }
 
-func TestValidateCmd_DebugPrintsOptionalOnEntry(t *testing.T) {
-	cmd := &cli.Command{Commands: []*cli.Command{validateCmd()}}
+func TestValidateCmd_PrintsParsedConfig(t *testing.T) {
+	const configJSON = `{"secrets":{"API_KEY":{"source":"aws_ssm","ref":"/app/api-key","optional":true}}}`
 
-	stdout, stderr, err := captureOutput(t, func() error {
-		return cmd.Run(context.Background(), []string{
-			"app",
-			"validate",
-			"--config", `{"secrets":{"API_KEY":{"source":"aws_ssm","ref":"/app/api-key","optional":true}}}`,
-			"--debug",
+	// --debug is the flag's original name and must keep working.
+	for _, flag := range []string{"--print", "--debug"} {
+		t.Run(flag, func(t *testing.T) {
+			stdout, stderr, err := runCommand(validateCmd(), "validate", "--config", configJSON, flag)
+
+			require.NoError(t, err)
+			assert.JSONEq(t, configJSON, stdout)
+			assert.Empty(t, stderr)
 		})
-	})
-
-	require.NoError(t, err)
-	assert.JSONEq(t, `{"secrets":{"API_KEY":{"source":"aws_ssm","ref":"/app/api-key","optional":true}}}`, stdout)
-	assert.Empty(t, stderr)
+	}
 }
 
 func TestValidateCmd_AllowsUnusedVar(t *testing.T) {

@@ -218,21 +218,23 @@ func withoutSetEnv(secrets config.Secrets) config.Secrets {
 
 // validateCmd returns the `validate` subcommand.
 func validateCmd() *cli.Command {
-	debugFlag := &cli.BoolFlag{
-		Name:  "debug",
-		Usage: "print the parsed config as JSON, with rendered refs",
+	// --debug is the flag's original name, kept as an alias.
+	printFlag := &cli.BoolFlag{
+		Name:    "print",
+		Aliases: []string{"debug"},
+		Usage:   "print the parsed config as JSON, with rendered refs",
 	}
 	return &cli.Command{
 		Name:  "validate",
 		Usage: "Parse and validate the configuration (no secret fetching)",
-		Flags: slices.Concat([]cli.Flag{debugFlag}, configFlags()),
+		Flags: slices.Concat([]cli.Flag{printFlag}, configFlags()),
 		Action: func(ctx context.Context, c *cli.Command) error {
 			// Validation resolves nothing, so the registry has no warnings to report.
 			cfg, err := loadConfigFromInput(c, config.WithSourceValidator(loader.Default(nil).ValidateSource))
 			if err != nil {
 				return err
 			}
-			if c.Bool("debug") {
+			if c.Bool("print") {
 				return writeIndentedJSON(c.Root().Writer, cfg)
 			}
 			return nil
