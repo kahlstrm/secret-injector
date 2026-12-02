@@ -20,24 +20,24 @@ import (
 
 const defaultConfigFile = "secret-injector.yaml"
 
-// Shared flag definitions for config input
-var (
-	flagConfigFile = &cli.StringFlag{
-		Name:      "config-file",
-		Aliases:   []string{"f"},
-		Usage:     "path to config file (default: " + defaultConfigFile + "; use '-' for stdin)",
-		TakesFile: true,
-	}
-	flagConfig = &cli.StringFlag{
-		Name:  "config",
-		Usage: "inline config string (YAML or JSON)",
-	}
-)
-
-func varsFlag() *cli.StringSliceFlag {
-	return &cli.StringSliceFlag{
-		Name:  "var",
-		Usage: "ref substitution variable in NAME=VALUE form (repeatable)",
+// configFlags returns the flags every command uses to locate its config and
+// fill ref templates. Each call returns new flags, so commands share no state.
+func configFlags() []cli.Flag {
+	return []cli.Flag{
+		&cli.StringSliceFlag{
+			Name:  "var",
+			Usage: "ref substitution variable in NAME=VALUE form (repeatable)",
+		},
+		&cli.StringFlag{
+			Name:      "config-file",
+			Aliases:   []string{"f"},
+			Usage:     "path to config file (default: " + defaultConfigFile + "; use '-' for stdin)",
+			TakesFile: true,
+		},
+		&cli.StringFlag{
+			Name:  "config",
+			Usage: "inline config string (YAML or JSON)",
+		},
 	}
 }
 
@@ -73,11 +73,10 @@ func fetchCmd() *cli.Command {
 		Usage: "output format: env, json, export",
 		Value: "env",
 	}
-	vars := varsFlag()
 	return &cli.Command{
 		Name:  "fetch",
 		Usage: "Resolve and print environment variable bindings",
-		Flags: append([]cli.Flag{formatFlag, vars, flagConfigFile, flagConfig}, backendFlags()...),
+		Flags: slices.Concat([]cli.Flag{formatFlag}, configFlags(), backendFlags()),
 		Action: func(ctx context.Context, c *cli.Command) error {
 			format := c.String("format")
 			if format != "env" && format != "json" && format != "export" {
@@ -127,7 +126,6 @@ func newExecCmd(
 	newRegistry func(*cli.Command) *loader.Registry,
 	execProcess func(binary string, args []string, env []string) error,
 ) *cli.Command {
-	vars := varsFlag()
 	keepExistingFlag := &cli.BoolFlag{
 		Name:  "keep-existing",
 		Usage: "keep variables already set to a non-empty value instead of resolving them",
@@ -136,7 +134,7 @@ func newExecCmd(
 		Name:      "exec",
 		Usage:     "Load secrets and execute a command with them as environment variables",
 		ArgsUsage: "-- COMMAND [ARGS...]",
-		Flags:     append([]cli.Flag{keepExistingFlag, vars, flagConfigFile, flagConfig}, backendFlags()...),
+		Flags:     slices.Concat([]cli.Flag{keepExistingFlag}, configFlags(), backendFlags()),
 		Action: func(ctx context.Context, c *cli.Command) error {
 			args := c.Args().Slice()
 			if len(args) == 0 {
@@ -192,16 +190,10 @@ func validateCmd() *cli.Command {
 		Name:  "debug",
 		Usage: "print parsed config in original JSON shape",
 	}
-	vars := varsFlag()
 	return &cli.Command{
 		Name:  "validate",
 		Usage: "Parse and validate the configuration (no secret fetching)",
-		Flags: []cli.Flag{
-			debugFlag,
-			vars,
-			flagConfigFile,
-			flagConfig,
-		},
+		Flags: slices.Concat([]cli.Flag{debugFlag}, configFlags()),
 		Action: func(ctx context.Context, c *cli.Command) error {
 			cfg, err := loadConfigFromInput(c, config.WithSourceValidator(loader.Default(warnToStderr).ValidateSource))
 			if err != nil {
