@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -44,10 +45,8 @@ type LoadOption func(*loadOptions)
 // WithVars enables {{.VAR}} substitution in refs using the provided values.
 func WithVars(vars map[string]string) LoadOption {
 	return func(o *loadOptions) {
-		o.vars = make(map[string]string, len(vars))
-		for k, v := range vars {
-			o.vars[k] = v
-		}
+		// Copied so later changes to the caller's map do not reach Load.
+		o.vars = maps.Clone(vars)
 	}
 }
 
@@ -58,10 +57,6 @@ func WithSourceValidator(validator func(string) error) LoadOption {
 		o.sourceValidator = validator
 		o.hasSourceValidator = true
 	}
-}
-
-func isValidSource(source string) bool {
-	return sourcePattern.MatchString(source)
 }
 
 // Load reads and decodes a Config from the provided reader.
@@ -96,38 +91,43 @@ func Load(r io.Reader, opts ...LoadOption) (Config, error) {
 	}
 
 	for env, entry := range cfg.Secrets {
-		if !isValidEnvName(env) {
-			return Config{}, fmt.Errorf("invalid environment variable name %q: expected letters or underscore followed by letters, digits, or underscores", env)
-		}
-		if strings.TrimSpace(entry.Source) == "" {
-			return Config{}, fmt.Errorf("empty source for environment variable %q", env)
-		}
-		if !isValidSource(entry.Source) {
-			return Config{}, fmt.Errorf("invalid source %q for environment variable %q: expected lowercase letters, digits, and underscores", entry.Source, env)
-		}
-
-		if options.sourceValidator != nil {
-			if err := options.sourceValidator(entry.Source); err != nil {
-				return Config{}, err
-			}
-		}
-
-		ref, err := expandRef(entry.Ref, options.vars)
+		validated, err := validateEntry(env, entry, options)
 		if err != nil {
 			return Config{}, err
 		}
-		if strings.TrimSpace(ref) == "" {
-			return Config{}, fmt.Errorf("empty ref for environment variable %q after template expansion", env)
-		}
-		entry.Ref = ref
-		cfg.Secrets[env] = entry
+		cfg.Secrets[env] = validated
 	}
 
 	return cfg, nil
 }
 
-func isValidEnvName(name string) bool {
-	return envNamePattern.MatchString(name)
+// validateEntry checks one binding and returns it with its ref expanded.
+func validateEntry(env string, entry Entry, options loadOptions) (Entry, error) {
+	if !envNamePattern.MatchString(env) {
+		return Entry{}, fmt.Errorf("invalid environment variable name %q: expected letters or underscore followed by letters, digits, or underscores", env)
+	}
+	if strings.TrimSpace(entry.Source) == "" {
+		return Entry{}, fmt.Errorf("empty source for environment variable %q", env)
+	}
+	if !sourcePattern.MatchString(entry.Source) {
+		return Entry{}, fmt.Errorf("invalid source %q for environment variable %q: expected lowercase letters, digits, and underscores", entry.Source, env)
+	}
+
+	if options.sourceValidator != nil {
+		if err := options.sourceValidator(entry.Source); err != nil {
+			return Entry{}, err
+		}
+	}
+
+	ref, err := expandRef(entry.Ref, options.vars)
+	if err != nil {
+		return Entry{}, err
+	}
+	if strings.TrimSpace(ref) == "" {
+		return Entry{}, fmt.Errorf("empty ref for environment variable %q after template expansion", env)
+	}
+	entry.Ref = ref
+	return entry, nil
 }
 
 // builtinSources is the fallback for callers using Load without a validator. The
@@ -165,8 +165,3 @@ func expandRef(ref string, vars map[string]string) (string, error) {
 
 	return b.String(), nil
 }
-
-// LoadFile opens and loads a Config from a file path.
-// Note: file reading helpers are intentionally kept out of the library layer.
-// Callers (e.g., CLI) should open files or handle stdin and pass an io.Reader
-// to Load for decoding.
