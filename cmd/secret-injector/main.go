@@ -92,7 +92,7 @@ func newFetchCmd(newRegistry func(*cli.Command) *loader.Registry) *cli.Command {
 	return &cli.Command{
 		Name:  "fetch",
 		Usage: "Resolve and print environment variable bindings",
-		Flags: slices.Concat([]cli.Flag{formatFlag}, configFlags(), backendFlags()),
+		Flags: slices.Concat([]cli.Flag{formatFlag, timeoutFlag()}, configFlags(), backendFlags()),
 		Action: func(ctx context.Context, c *cli.Command) error {
 			// Reject an unknown format before contacting any backend.
 			write, err := valueWriter(c.String("format"))
@@ -106,7 +106,7 @@ func newFetchCmd(newRegistry func(*cli.Command) *loader.Registry) *cli.Command {
 				return err
 			}
 
-			values, err := registry.ResolveAll(ctx, cfg)
+			values, err := resolveAll(ctx, c, registry, cfg)
 			if err != nil {
 				return err
 			}
@@ -191,7 +191,7 @@ func newExecCmd(
 		// CLI library keeps reading flags after it, so the command's own arguments
 		// could replace the injector's configuration.
 		StopOnNthArg: &execCommandArgs,
-		Flags:        slices.Concat([]cli.Flag{keepExistingFlag, unsetFlag}, configFlags(), backendFlags()),
+		Flags:        slices.Concat([]cli.Flag{keepExistingFlag, unsetFlag, timeoutFlag()}, configFlags(), backendFlags()),
 		Action: func(ctx context.Context, c *cli.Command) error {
 			args, err := commandArgs(c)
 			if err != nil {
@@ -224,7 +224,7 @@ func newExecCmd(
 
 			var secrets map[string]string
 			if len(cfg.Secrets) > 0 {
-				secrets, err = registry.ResolveAll(ctx, cfg)
+				secrets, err = resolveAll(ctx, c, registry, cfg)
 				if err != nil {
 					return err
 				}

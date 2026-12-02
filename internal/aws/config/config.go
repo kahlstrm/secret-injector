@@ -5,10 +5,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"sync"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	awscfg "github.com/aws/aws-sdk-go-v2/config"
 )
 
@@ -53,11 +56,39 @@ func (l *Loader) Load(ctx context.Context) (aws.Config, error) {
 	return l.cfg, nil
 }
 
+// responseHeaderTimeout bounds how long one request attempt waits for the
+// service to start answering. The SDK's default client limits connecting and the
+// TLS handshake but not this, so an endpoint that accepts a request and then
+// stays silent would block resolution, and the command waiting on it, forever.
+// Secret reads answer in well under a second; the SDK retries a timed-out
+// attempt. A variable so tests can shorten it.
+var responseHeaderTimeout = 30 * time.Second
+
+// attemptTimeout bounds one request attempt as a whole, reading the response
+// included. The response-header timeout stops once the first byte arrives, so
+// an endpoint that starts an answer and never finishes it would still block
+// forever. A variable so tests can shorten it.
+var attemptTimeout = 60 * time.Second
+
+// withBoundedHTTPClient gives every client built from the configuration,
+// including the ones that fetch credentials, both timeouts. It stays a
+// BuildableClient so the SDK can still apply a custom CA bundle and its own
+// per-service timeouts on top.
+func withBoundedHTTPClient() func(*awscfg.LoadOptions) error {
+	headerTimeout := responseHeaderTimeout
+	client := awshttp.NewBuildableClient().
+		WithTimeout(attemptTimeout).
+		WithTransportOptions(func(transport *http.Transport) {
+			transport.ResponseHeaderTimeout = headerTimeout
+		})
+	return awscfg.WithHTTPClient(client)
+}
+
 // Load resolves AWS configuration with explicit profile and region overrides.
 func Load(ctx context.Context, options Options) (aws.Config, error) {
 	if options.Profile == "" {
 		// An empty region leaves the default chain's region in place.
-		return awscfg.LoadDefaultConfig(ctx, awscfg.WithRegion(options.Region))
+		return awscfg.LoadDefaultConfig(ctx, withBoundedHTTPClient(), awscfg.WithRegion(options.Region))
 	}
 
 	profile, err := loadSharedProfile(ctx, options.Profile)
@@ -71,6 +102,7 @@ func Load(ctx context.Context, options Options) (aws.Config, error) {
 
 	settings := profileSettings{profile: profile, region: region}
 	loadOptions := []func(*awscfg.LoadOptions) error{
+		withBoundedHTTPClient(),
 		awscfg.WithSharedConfigProfile(options.Profile),
 		awscfg.WithRegion(region),
 	}

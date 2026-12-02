@@ -209,6 +209,8 @@ Commands load `./secret-injector.yaml` by default. Override it with one of:
 
 Use repeatable `--var NAME=VALUE` flags when refs contain templates.
 
+`fetch` and `exec` accept `--timeout DURATION` (or `SECRET_INJECTOR_TIMEOUT`), such as `30s` or `2m`, to give up when resolving all secrets takes longer. There is no overall limit by default. Each request is still bounded on its own: an AWS request attempt fails when the service has not started answering within 30 seconds or has not finished within 60, and is then subject to the SDK's retries; a Google Secret Manager lookup fails after 60 seconds, retries included, with or without `--timeout`. These limits, `--timeout` included, apply to requests. They do not interrupt reading a local file, such as a credentials file on an unresponsive network mount. Set `--timeout` where a hung start is worse than a failed one, for example in a container entrypoint.
+
 ### Validate
 
 Parse configuration and render ref templates without contacting any backend:
