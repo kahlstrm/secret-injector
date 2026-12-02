@@ -47,16 +47,6 @@ func New(onWarning WarningHandler, providers ...Provider) *Registry {
 // No Close: every backend's client is HTTP, holding no connection pool or
 // goroutines, so a discarded registry leaks nothing.
 
-// Validate checks whether cfg references only sources that exist in the registry.
-func (r *Registry) Validate(cfg cfgpkg.Config) error {
-	for _, entry := range cfg.Secrets {
-		if !r.hasSource(entry.Source) {
-			return fmt.Errorf("%w: %s", ErrUnknownSource, entry.Source)
-		}
-	}
-	return nil
-}
-
 // ResolveAll loads all secrets from cfg using resolvers built from the registry's providers.
 // Returns a map of env var name -> secret value.
 func (r *Registry) ResolveAll(ctx context.Context, cfg cfgpkg.Config) (map[string]string, error) {

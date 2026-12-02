@@ -17,11 +17,9 @@ import (
 func TestDefault_IncludesExtraProviders(t *testing.T) {
 	provider := &fakeProvider{source: "custom", resolver: &fakeResolver{}}
 	reg := Default(nil, provider)
-	err := reg.Validate(cfgpkg.Config{Secrets: cfgpkg.Secrets{
-		"A": {Source: "aws_ssm", Ref: "/a"},
-		"B": {Source: "custom", Ref: "/b"},
-	}})
-	require.NoError(t, err)
+
+	require.NoError(t, reg.ValidateSource("aws_ssm"))
+	require.NoError(t, reg.ValidateSource("custom"))
 	assert.Equal(t, 0, provider.buildCount)
 }
 

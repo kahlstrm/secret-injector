@@ -14,7 +14,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/urfave/cli/v3"
 
-	"github.com/kahlstrm/secret-injector/pkg/config"
 	"github.com/kahlstrm/secret-injector/pkg/loader"
 )
 
@@ -724,7 +723,6 @@ func TestValidateCmd_AcceptsEveryRegisteredSource(t *testing.T) {
 
 	for _, source := range variantSources {
 		t.Run(source, func(t *testing.T) {
-
 			_, stderr, err := runCommand(validateCmd(),
 				"validate",
 				"--config", `{"secrets":{"X":{"source":"`+source+`","ref":"some-ref"}}}`,
@@ -732,9 +730,8 @@ func TestValidateCmd_AcceptsEveryRegisteredSource(t *testing.T) {
 
 			require.NoError(t, err, "config validation rejected a registered source")
 			assert.Empty(t, stderr)
-			require.NoError(t, registry.Validate(config.Config{Secrets: config.Secrets{
-				"X": {Source: source, Ref: "some-ref"},
-			}}), "registry does not provide a source the config validator accepts")
+			require.NoError(t, registry.ValidateSource(source),
+				"registry does not provide a source the config validator accepts")
 		})
 	}
 }

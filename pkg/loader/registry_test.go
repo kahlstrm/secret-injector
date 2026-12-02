@@ -175,19 +175,12 @@ func TestNew_DoesNotBuildProvidersEagerly(t *testing.T) {
 	assert.Equal(t, 0, provider.buildCount)
 }
 
-func TestRegistry_Validate_DoesNotBuildProviders(t *testing.T) {
+func TestRegistry_ValidateSource_DoesNotBuildProviders(t *testing.T) {
 	provider := &fakeProvider{source: "custom", resolver: &fakeResolver{}}
 	reg := New(nil, provider)
-	err := reg.Validate(cfgpkg.Config{Secrets: cfgpkg.Secrets{"A": {Source: "custom", Ref: "/a"}}})
-	require.NoError(t, err)
-	assert.Equal(t, 0, provider.buildCount)
-}
 
-func TestRegistry_Validate_UnknownSource(t *testing.T) {
-	provider := &fakeProvider{source: "custom", resolver: &fakeResolver{}}
-	reg := New(nil, provider)
-	err := reg.Validate(cfgpkg.Config{Secrets: cfgpkg.Secrets{"A": {Source: "missing", Ref: "/a"}}})
-	require.ErrorIs(t, err, ErrUnknownSource)
+	require.NoError(t, reg.ValidateSource("custom"))
+	require.ErrorIs(t, reg.ValidateSource("missing"), ErrUnknownSource)
 	assert.Equal(t, 0, provider.buildCount)
 }
 
