@@ -75,6 +75,29 @@ aws_secret_access_key = profile-secret
 	assert.Equal(t, "eu-west-1", cfg.Region)
 }
 
+func TestLoad_RegionWithoutProfile(t *testing.T) {
+	tests := []struct {
+		name       string
+		region     string
+		wantRegion string
+	}{
+		{name: "explicit region overrides the environment", region: "eu-west-1", wantRegion: "eu-west-1"},
+		{name: "empty region keeps the default chain", wantRegion: "ambient-region"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			testutil.UseSharedConfig(t, "")
+			t.Setenv("AWS_REGION", "ambient-region")
+
+			cfg, err := Load(context.Background(), Options{Region: test.region})
+
+			require.NoError(t, err)
+			assert.Equal(t, test.wantRegion, cfg.Region)
+		})
+	}
+}
+
 func TestLoad_ProfileIgnoresAmbientRegionAndEndpoints(t *testing.T) {
 	tests := []struct {
 		name            string

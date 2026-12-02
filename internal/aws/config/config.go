@@ -29,11 +29,8 @@ type Loader struct {
 	cfg    aws.Config
 }
 
-// NewLoader returns a lazy AWS config loader. When load is nil, LoadDefault is used.
+// NewLoader returns a lazy AWS config loader that calls load on first use.
 func NewLoader(load func(context.Context) (aws.Config, error)) *Loader {
-	if load == nil {
-		load = LoadDefault
-	}
 	return &Loader{load: load}
 }
 
@@ -56,17 +53,10 @@ func (l *Loader) Load(ctx context.Context) (aws.Config, error) {
 	return l.cfg, nil
 }
 
-// LoadDefault resolves shared AWS SDK configuration for aws_* providers.
-func LoadDefault(ctx context.Context) (aws.Config, error) {
-	return awscfg.LoadDefaultConfig(ctx)
-}
-
 // Load resolves AWS configuration with explicit profile and region overrides.
 func Load(ctx context.Context, options Options) (aws.Config, error) {
 	if options.Profile == "" {
-		if options.Region == "" {
-			return awscfg.LoadDefaultConfig(ctx)
-		}
+		// An empty region leaves the default chain's region in place.
 		return awscfg.LoadDefaultConfig(ctx, awscfg.WithRegion(options.Region))
 	}
 
@@ -147,7 +137,6 @@ func profileIsolationLoadOptions(profile awscfg.SharedConfig) []func(*awscfg.Loa
 }
 
 func normalizeProfileConfig(cfg aws.Config, settings profileSettings) aws.Config {
-	cfg.Region = settings.region
 	cfg.BaseEndpoint = settings.baseEndpoint()
 	cfg.ConfigSources = withoutEnvConfig(cfg.ConfigSources)
 	return cfg
