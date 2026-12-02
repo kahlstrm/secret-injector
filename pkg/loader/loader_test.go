@@ -32,7 +32,6 @@ func (f *fakeResolver) Resolve(ctx context.Context, refs []string) (map[string]s
 type fakeProvider struct {
 	source     string
 	resolver   Resolver
-	err        error
 	buildCount int
 	buildFn    func(context.Context, WarningHandler) (Resolver, error)
 }
@@ -43,9 +42,6 @@ func (f *fakeProvider) Build(ctx context.Context, onWarning WarningHandler) (Res
 	f.buildCount++
 	if f.buildFn != nil {
 		return f.buildFn(ctx, onWarning)
-	}
-	if f.err != nil {
-		return nil, f.err
 	}
 	return f.resolver, nil
 }
@@ -93,6 +89,19 @@ func TestRegistry_ResolveAll_UnknownSource(t *testing.T) {
 	_, err := reg.ResolveAll(context.Background(), cfg)
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrUnknownSource))
+}
+
+func TestRegistry_ResolveAll_ResolverErrorNamesSource(t *testing.T) {
+	cfg := cfgpkg.Config{Secrets: cfgpkg.Secrets{
+		"A": {Source: "aws_ssm", Ref: "/p1"},
+	}}
+	resolveErr := errors.New("backend unavailable")
+	provider := &fakeProvider{source: "aws_ssm", resolver: &fakeResolver{err: resolveErr}}
+
+	_, err := New(nil, provider).ResolveAll(context.Background(), cfg)
+
+	require.ErrorIs(t, err, resolveErr)
+	assert.Contains(t, err.Error(), `source "aws_ssm"`)
 }
 
 func TestRegistry_ResolveAll_ErrorOnMissingRequiredValues(t *testing.T) {

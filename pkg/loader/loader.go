@@ -79,7 +79,7 @@ func (r *Registry) ResolveAll(ctx context.Context, cfg cfgpkg.Config) (map[strin
 
 		values, err := resolver.Resolve(ctx, slices.Collect(maps.Keys(bindingsByRef)))
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("source %q: %w", source, err)
 		}
 
 		for ref, bindings := range bindingsByRef {
