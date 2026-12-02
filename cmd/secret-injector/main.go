@@ -41,8 +41,11 @@ func configFlags() []cli.Flag {
 	}
 }
 
-func warnToStderr(_ context.Context, msg string) {
-	fmt.Fprintln(os.Stderr, "warning:", msg)
+// warnTo returns a handler that prints resolution warnings to w.
+func warnTo(w io.Writer) loader.WarningHandler {
+	return func(_ context.Context, msg string) {
+		fmt.Fprintln(w, "warning:", msg)
+	}
 }
 
 func main() {
@@ -94,7 +97,7 @@ func fetchCmd() *cli.Command {
 			if err != nil {
 				return err
 			}
-			return write(os.Stdout, values)
+			return write(c.Root().Writer, values)
 		},
 	}
 }
@@ -218,12 +221,13 @@ func validateCmd() *cli.Command {
 		Usage: "Parse and validate the configuration (no secret fetching)",
 		Flags: slices.Concat([]cli.Flag{debugFlag}, configFlags()),
 		Action: func(ctx context.Context, c *cli.Command) error {
-			cfg, err := loadConfigFromInput(c, config.WithSourceValidator(loader.Default(warnToStderr).ValidateSource))
+			// Validation resolves nothing, so the registry has no warnings to report.
+			cfg, err := loadConfigFromInput(c, config.WithSourceValidator(loader.Default(nil).ValidateSource))
 			if err != nil {
 				return err
 			}
 			if c.Bool("debug") {
-				return writeIndentedJSON(os.Stdout, cfg)
+				return writeIndentedJSON(c.Root().Writer, cfg)
 			}
 			return nil
 		},
@@ -233,7 +237,7 @@ func validateCmd() *cli.Command {
 // newDefaultRegistry builds the registry of built-in backends that a command's
 // backend flags configure.
 func newDefaultRegistry(c *cli.Command) *loader.Registry {
-	return loader.DefaultWithOptions(warnToStderr, backendOptions(c))
+	return loader.DefaultWithOptions(warnTo(c.Root().ErrWriter), backendOptions(c))
 }
 
 // loadConfigFromInput reads either --config or --config-file,
@@ -255,7 +259,7 @@ func loadConfigFromInput(c *cli.Command, opts ...config.LoadOption) (config.Conf
 	case inline != "":
 		r = strings.NewReader(inline)
 	case path == "-":
-		r = os.Stdin
+		r = c.Root().Reader
 	default:
 		if path == "" {
 			path = defaultConfigFile
