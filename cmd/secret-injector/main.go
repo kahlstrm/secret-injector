@@ -21,6 +21,10 @@ import (
 
 const defaultConfigFile = "secret-injector.yaml"
 
+// execCommandArgs is how many positional arguments exec reads before it stops
+// looking for its own flags: the command name.
+var execCommandArgs = 1
+
 // configFlags returns the flags every command uses to locate its config and
 // fill ref templates. Each call returns new flags, so commands share no state.
 func configFlags() []cli.Flag {
@@ -50,22 +54,24 @@ func warnTo(w io.Writer) loader.WarningHandler {
 }
 
 func main() {
-	cmd := &cli.Command{
-		Name:                  "secret-injector",
-		Usage:                 "Load secrets from cloud providers into environment variables.",
-		Version:               buildVersion(),
-		EnableShellCompletion: true,
-		Commands: []*cli.Command{
-			validateCmd(),
-			fetchCmd(),
-			execCmd(),
-		},
-	}
+	cmd := newRootCmd(validateCmd(), fetchCmd(), execCmd())
 
 	if err := cmd.Run(context.Background(), os.Args); err != nil {
 		// Let cli handle formatting of errors; keep this simple
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
+	}
+}
+
+// newRootCmd builds the root command over its subcommands, so tests can run a
+// substituted subcommand under the real root.
+func newRootCmd(commands ...*cli.Command) *cli.Command {
+	return &cli.Command{
+		Name:                  "secret-injector",
+		Usage:                 "Load secrets from cloud providers into environment variables.",
+		Version:               buildVersion(),
+		EnableShellCompletion: true,
+		Commands:              commands,
 	}
 }
 
@@ -174,9 +180,16 @@ func newExecCmd(
 		Name:      "exec",
 		Usage:     "Load secrets and execute a command with them as environment variables",
 		ArgsUsage: "-- COMMAND [ARGS...]",
-		Flags:     slices.Concat([]cli.Flag{keepExistingFlag}, configFlags(), backendFlags()),
+		// Everything from the command on belongs to the command. Without this the
+		// CLI library keeps reading flags after it, so the command's own arguments
+		// could replace the injector's configuration.
+		StopOnNthArg: &execCommandArgs,
+		Flags:        slices.Concat([]cli.Flag{keepExistingFlag}, configFlags(), backendFlags()),
 		Action: func(ctx context.Context, c *cli.Command) error {
-			args := c.Args().Slice()
+			args, err := commandArgs(c)
+			if err != nil {
+				return err
+			}
 			if len(args) == 0 {
 				return errors.New("no command specified; usage: exec [flags] -- COMMAND [ARGS...]")
 			}
@@ -208,6 +221,29 @@ func newExecCmd(
 			return execProcess(binary, args, env)
 		},
 	}
+}
+
+// errCommandArgsNotVerbatim is returned when the CLI library did not hand over
+// the command and its arguments exactly as they were written.
+var errCommandArgsNotVerbatim = errors.New(`cannot tell exec's options from the command's arguments; write "--" before the command`)
+
+// commandArgs returns the command and its arguments, which must be the end of
+// the command line exactly as written.
+//
+// StopOnNthArg stops the CLI library reading flags at the command name, with
+// two exceptions: when the next argument is "--" the library drops it, and when
+// it is blank the library keeps reading what follows as exec's own flags. In
+// both cases an argument goes missing, so what the library parsed is no longer
+// the end of the command line. Checking that, instead of looking for the two
+// cases, also refuses any other way an argument could get lost or changed.
+func commandArgs(c *cli.Command) ([]string, error) {
+	args := c.Args().Slice()
+	// What exec was given: its own name, its flags, then the command.
+	given := c.Root().Args().Slice()
+	if len(args) > len(given) || !slices.Equal(args, given[len(given)-len(args):]) {
+		return nil, errCommandArgsNotVerbatim
+	}
+	return args, nil
 }
 
 // withoutSetEnv drops the entries whose environment variable already has a

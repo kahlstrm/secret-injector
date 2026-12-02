@@ -246,7 +246,9 @@ Resolve secrets and replace the current process with a child command:
 secret-injector exec -- ./myapp --flag value
 ```
 
-The `--` delimiter separates secret-injector options from the child command and its arguments.
+The `--` delimiter separates secret-injector options from the child command and its arguments. Write it: everything after it reaches the child exactly as written. Without it, everything from the command name onwards still belongs to the child, so an argument such as `--config` after the command is passed to it and never changes how secret-injector itself is configured. There are two cases secret-injector cannot read that way: a command whose first argument is `--`, and one whose first argument is blank and followed by something that looks like an option. It refuses those instead of guessing; write the delimiter. The delimiter also keeps a command whose name starts with `-` from being read as an option.
+
+Shell completion covers secret-injector's own options only. The completion scripts ask for suggestions by appending `--generate-shell-completion` to the line typed so far, so a command line that ends with that argument is always answered as a completion request and never starts the command. A command therefore cannot be given `--generate-shell-completion` as its last argument.
 
 Resolved secrets overwrite inherited variables with the same name. Pass `--keep-existing` to keep every variable that is already set to a non-empty value:
 
