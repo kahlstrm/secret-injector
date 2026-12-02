@@ -15,11 +15,12 @@ func gcpProviders(gcp GCPOptions) []Provider {
 	return []Provider{
 		providerFunc{
 			source: "gcp_secretmanager",
-			build: func(_ context.Context, onWarning WarningHandler) (Resolver, error) {
+			// The resolver has no fallback path, so it reports no warnings.
+			build: func(context.Context, WarningHandler) (Resolver, error) {
 				return gcpsecretmanager.NewResolverFromOptions(gcpsecretmanager.Options{
 					Project:         gcp.Project,
 					CredentialsFile: gcp.CredentialsFile,
-				}, onWarning), nil
+				}), nil
 			},
 		},
 	}

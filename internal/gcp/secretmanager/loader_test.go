@@ -172,7 +172,7 @@ func TestUnreadableCredentialsFailOnFirstUse(t *testing.T) {
 	resolver := NewResolverFromOptions(Options{
 		Project:         "p",
 		CredentialsFile: filepath.Join(t.TempDir(), "missing.json"),
-	}, nil)
+	})
 
 	_, err := resolver.Resolve(context.Background(), []string{"some-secret"})
 	require.Error(t, err)
@@ -182,7 +182,7 @@ func TestUnreadableCredentialsFailOnFirstUse(t *testing.T) {
 func TestMissingProjectBeatsCredentialDiscovery(t *testing.T) {
 	resolver := NewResolverFromOptions(Options{
 		CredentialsFile: filepath.Join(t.TempDir(), "missing.json"),
-	}, nil)
+	})
 
 	_, err := resolver.Resolve(context.Background(), []string{"bare-ref"})
 

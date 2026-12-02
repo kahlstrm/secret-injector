@@ -40,8 +40,7 @@ var ErrPayloadNotEnvSafe = errors.New("secret payload cannot be used as an envir
 // there is no batch access API. Its client speaks REST and so owns nothing a
 // caller has to release.
 type Resolver struct {
-	project   string
-	onWarning func(context.Context, string)
+	project string
 
 	// Deferred so a bare ref with no project reports ErrProjectRequired rather
 	// than an authentication failure.
@@ -76,10 +75,9 @@ type Options struct {
 
 // NewResolverFromOptions returns a resolver that builds its client on first use,
 // from Application Default Credentials or the configured credentials file.
-func NewResolverFromOptions(opts Options, onWarning func(context.Context, string)) *Resolver {
+func NewResolverFromOptions(opts Options) *Resolver {
 	return &Resolver{
-		project:   opts.Project,
-		onWarning: onWarning,
+		project: opts.Project,
 		newClient: func(ctx context.Context) (secretManagerClient, error) {
 			var clientOpts []option.ClientOption
 			if opts.CredentialsFile != "" {
