@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	gcpauth "cloud.google.com/go/auth"
 	"cloud.google.com/go/secretmanager/apiv1/secretmanagerpb"
@@ -333,6 +334,31 @@ func TestResolveErrorsDoNotRepeatResponses(t *testing.T) {
 			}
 		})
 	}
+}
+
+// blockingClient never answers; it returns when its context ends.
+type blockingClient struct{}
+
+func (blockingClient) AccessSecretVersion(ctx context.Context, _ *secretmanagerpb.AccessSecretVersionRequest, _ ...gax.CallOption) (*secretmanagerpb.AccessSecretVersionResponse, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// The client limits a call only when the context has no deadline. A caller's
+// overall limit must not remove the limit on each access.
+func TestResolveBoundsEachAccessUnderACallerDeadline(t *testing.T) {
+	original := accessTimeout
+	accessTimeout = 20 * time.Millisecond
+	t.Cleanup(func() { accessTimeout = original })
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+
+	started := time.Now()
+	_, err := newResolverWithClient(blockingClient{}, "p").Resolve(ctx, []string{"s"})
+
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Less(t, time.Since(started), 10*time.Second)
+	assert.NoError(t, ctx.Err(), "the caller's own limit has not passed")
 }
 
 func TestUnreadableCredentialsFailOnFirstUse(t *testing.T) {

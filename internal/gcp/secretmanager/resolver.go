@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	gcpauth "cloud.google.com/go/auth"
@@ -65,6 +66,12 @@ var projectPattern = regexp.MustCompile(`^` + projectSegment + `$`)
 var resourceNamePattern = regexp.MustCompile(
 	`^projects/` + projectSegment + `/(locations/[A-Za-z0-9-]+/)?secrets/[A-Za-z0-9_-]+/versions/[A-Za-z0-9_-]+$`,
 )
+
+// accessTimeout bounds one secret access, retries included. It is the client's
+// own default, which the client applies only to a context without a deadline:
+// under a caller's overall limit, one unanswered secret would otherwise use up
+// the whole of it. A variable so tests can shorten it.
+var accessTimeout = 60 * time.Second
 
 // ErrPayloadCorrupt indicates the payload failed its CRC32C integrity check.
 var ErrPayloadCorrupt = errors.New("secret payload failed checksum verification")
@@ -215,7 +222,7 @@ func (r *Resolver) Resolve(ctx context.Context, refs []string) (map[string]strin
 
 	values := make(map[string]string, len(unique))
 	for i, ref := range unique {
-		out, err := client.AccessSecretVersion(ctx, &secretmanagerpb.AccessSecretVersionRequest{Name: names[i]})
+		out, err := access(ctx, client, names[i])
 		if err != nil {
 			if status.Code(err) == codes.NotFound {
 				continue
@@ -231,6 +238,12 @@ func (r *Resolver) Resolve(ctx context.Context, refs []string) (map[string]strin
 	}
 
 	return values, nil
+}
+
+func access(ctx context.Context, client secretManagerClient, name string) (*secretmanagerpb.AccessSecretVersionResponse, error) {
+	ctx, cancel := context.WithTimeout(ctx, accessTimeout)
+	defer cancel()
+	return client.AccessSecretVersion(ctx, &secretmanagerpb.AccessSecretVersionRequest{Name: name})
 }
 
 // requestError reports a failed request in words chosen here. The SDK's own
