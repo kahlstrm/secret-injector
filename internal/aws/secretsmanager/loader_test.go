@@ -197,6 +197,13 @@ func TestSecretsManagerResolver_BatchValidationErrorDoesNotFallBack(t *testing.T
 			},
 			wantError: "only SecretString is supported",
 		},
+		{
+			name: "neither string nor binary value",
+			batchValues: []smtypes.SecretValueEntry{
+				{Name: aws.String("requested")},
+			},
+			wantError: "returned no secret value",
+		},
 	}
 
 	for _, tt := range tests {
@@ -218,35 +225,101 @@ func TestSecretsManagerResolver_BatchValidationErrorDoesNotFallBack(t *testing.T
 	}
 }
 
-func TestCollectBatchValues_RejectsUnrequestedSingleValue(t *testing.T) {
-	out := &awssecretsmanager.BatchGetSecretValueOutput{
-		SecretValues: []smtypes.SecretValueEntry{
-			{Name: aws.String("unexpected"), SecretString: aws.String("value")},
+// A batch value is keyed by the ref that asked for it, which may be the secret's
+// name, its ARN, or its ARN without the suffix Secrets Manager generates.
+func TestSecretsManagerResolver_BatchMatchesValuesToRequestedRefs(t *testing.T) {
+	const partialARN = "arn:aws:secretsmanager:us-east-1:123456789012:secret:requested"
+	const fullARN = partialARN + "-AbCdEf"
+
+	tests := []struct {
+		name      string
+		ref       string
+		entryName string
+		entryARN  string
+		wantError bool
+	}{
+		{name: "name", ref: "requested", entryName: "requested", entryARN: fullARN},
+		{name: "full ARN", ref: fullARN, entryName: "requested", entryARN: fullARN},
+		{name: "partial ARN", ref: partialARN, entryName: "requested", entryARN: fullARN},
+		{
+			// Seven trailing characters without the hyphen are part of another
+			// secret's name, not a generated suffix.
+			name:      "ARN prefix that is not a partial ARN",
+			ref:       partialARN,
+			entryName: "requested1234567",
+			entryARN:  partialARN + "1234567",
+			wantError: true,
 		},
+		{name: "ARN shorter than a generated suffix", ref: "requested", entryName: "other", entryARN: "arn", wantError: true},
 	}
 
-	_, err := collectBatchValues([]string{"requested"}, out)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fake := &fakeSecretsManagerClient{
+				batchOutput: &awssecretsmanager.BatchGetSecretValueOutput{
+					SecretValues: []smtypes.SecretValueEntry{{
+						ARN:          aws.String(tt.entryARN),
+						Name:         aws.String(tt.entryName),
+						SecretString: aws.String("value"),
+					}},
+				},
+			}
 
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "does not match requested refs")
+			values, err := NewResolver(fake, nil).Resolve(t.Context(), []string{tt.ref})
+
+			if tt.wantError {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "does not match requested refs")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, map[string]string{tt.ref: "value"}, values)
+		})
+	}
 }
 
-func TestCollectBatchValues_MapsPartialARN(t *testing.T) {
-	partialARN := "arn:aws:secretsmanager:us-east-1:123456789012:secret:requested"
-	out := &awssecretsmanager.BatchGetSecretValueOutput{
-		SecretValues: []smtypes.SecretValueEntry{
-			{
-				ARN:          aws.String(partialARN + "-AbCdEf"),
-				Name:         aws.String("requested"),
-				SecretString: aws.String("value"),
-			},
+// A failed batch item sends the resolver to per-ref requests; the warning it
+// then emits has to say which item failed and why.
+func TestSecretsManagerResolver_FallbackWarningDescribesBatchItemError(t *testing.T) {
+	tests := []struct {
+		name        string
+		item        smtypes.APIErrorType
+		wantWarning string
+	}{
+		{
+			name:        "code and message",
+			item:        smtypes.APIErrorType{ErrorCode: aws.String("AccessDeniedException"), SecretId: aws.String("a"), Message: aws.String("denied")},
+			wantWarning: `batch get secret item failed for "a": AccessDeniedException (denied);`,
+		},
+		{
+			name:        "code only",
+			item:        smtypes.APIErrorType{ErrorCode: aws.String("AccessDeniedException"), SecretId: aws.String("a")},
+			wantWarning: `batch get secret item failed for "a": AccessDeniedException;`,
+		},
+		{
+			name:        "empty item",
+			item:        smtypes.APIErrorType{},
+			wantWarning: `batch get secret item failed for "<unknown>": UnknownError;`,
 		},
 	}
 
-	values, err := collectBatchValues([]string{partialARN}, out)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fake := &fakeSecretsManagerClient{
+				values:      map[string]string{"a": "va"},
+				batchOutput: &awssecretsmanager.BatchGetSecretValueOutput{Errors: []smtypes.APIErrorType{tt.item}},
+			}
+			var warnings []string
+			warn := func(_ context.Context, msg string) { warnings = append(warnings, msg) }
 
-	require.NoError(t, err)
-	assert.Equal(t, map[string]string{partialARN: "value"}, values)
+			got, err := NewResolver(fake, warn).Resolve(t.Context(), []string{"a"})
+
+			require.NoError(t, err)
+			assert.Equal(t, map[string]string{"a": "va"}, got)
+			require.Len(t, warnings, 1)
+			assert.Contains(t, warnings[0], tt.wantWarning)
+		})
+	}
 }
 
 func TestSecretsManagerResolver_BatchItemErrorFails(t *testing.T) {
