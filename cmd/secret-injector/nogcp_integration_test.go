@@ -3,8 +3,6 @@
 package main
 
 import (
-	"bytes"
-	"os/exec"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -28,25 +26,20 @@ func TestIntegration_DefaultVariantRejectsGCP(t *testing.T) {
 			{"exec", "--config", configJSON, "--", "echo", "should-not-print"},
 		} {
 			t.Run(command[0], func(t *testing.T) {
-				cmd := exec.Command(testBinary, command...)
-				var stdout, stderr bytes.Buffer
-				cmd.Stdout = &stdout
-				cmd.Stderr = &stderr
+				stdout, stderr, err := runBinary(t, nil, command...)
 
-				require.Error(t, cmd.Run())
-				assert.Contains(t, stderr.String(),
+				require.Error(t, err)
+				assert.Contains(t, stderr,
 					`unknown source "gcp_secretmanager": supported sources are 'aws_secretsmanager', 'aws_ssm'`)
-				assert.Empty(t, stdout.String())
+				assert.Empty(t, stdout)
 			})
 		}
 	})
 
 	t.Run("flag", func(t *testing.T) {
-		cmd := exec.Command(testBinary, "fetch", "--gcp-project", "my-project", "--config", `{"secrets":{}}`)
-		var stderr bytes.Buffer
-		cmd.Stderr = &stderr
+		_, stderr, err := runBinary(t, nil, "fetch", "--gcp-project", "my-project", "--config", `{"secrets":{}}`)
 
-		require.Error(t, cmd.Run())
-		assert.Contains(t, stderr.String(), "gcp-project")
+		require.Error(t, err)
+		assert.Contains(t, stderr, "gcp-project")
 	})
 }

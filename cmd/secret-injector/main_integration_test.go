@@ -69,6 +69,34 @@ func seedParameter(t *testing.T, ctx context.Context, client *awsssm.Client, nam
 	require.NoError(t, err)
 }
 
+// localstackEnv is a minimal child environment that points the AWS SDK at the
+// shared LocalStack container.
+func localstackEnv(t *testing.T, extra ...string) []string {
+	t.Helper()
+
+	return append([]string{
+		"AWS_ACCESS_KEY_ID=test",
+		"AWS_SECRET_ACCESS_KEY=test",
+		"AWS_REGION=us-east-1",
+		"AWS_ENDPOINT_URL=" + testLS.MustEndpoint(t, context.Background()),
+		"PATH=/usr/bin:/bin",
+	}, extra...)
+}
+
+// runBinary runs the CLI under test with env as its whole environment, or the
+// test's own when env is nil, and returns what it wrote.
+func runBinary(t *testing.T, env []string, args ...string) (stdout, stderr string, err error) {
+	t.Helper()
+
+	cmd := exec.Command(testBinary, args...)
+	cmd.Env = env
+	var out, errOut bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &errOut
+	err = cmd.Run()
+	return out.String(), errOut.String(), err
+}
+
 // unreachableEndpoint stands in for a developer's LocalStack: reachable-looking
 // but dead, so a passing test proves resolution used the selected profile.
 const unreachableEndpoint = "http://127.0.0.1:1"
@@ -191,149 +219,83 @@ aws_secret_access_key = profile-secret
 
 func TestIntegration_ExecWithSSM(t *testing.T) {
 	ctx := context.Background()
-	cfg := testLS.MustAWSConfig(t, ctx)
-	client := awsssm.NewFromConfig(cfg)
-	endpoint := testLS.MustEndpoint(t, ctx)
-
-	// Seed test parameters
+	client := awsssm.NewFromConfig(testLS.MustAWSConfig(t, ctx))
 	seedParameter(t, ctx, client, "/exec-test/db-password", "secret123")
 	seedParameter(t, ctx, client, "/exec-test/api-key", "key456")
 
 	configJSON := `{"secrets":{"DB_PASSWORD":{"source":"aws_ssm","ref":"/exec-test/db-password"},"API_KEY":{"source":"aws_ssm","ref":"/exec-test/api-key"}}}`
 
-	// Run exec command that prints the injected env vars
-	cmd := exec.Command(testBinary, "exec", "--config", configJSON, "--", "sh", "-c", "echo $DB_PASSWORD:$API_KEY")
-	cmd.Env = []string{
-		"AWS_ACCESS_KEY_ID=test",
-		"AWS_SECRET_ACCESS_KEY=test",
-		"AWS_REGION=us-east-1",
-		"AWS_ENDPOINT_URL=" + endpoint,
-		"PATH=/usr/bin:/bin",
-	}
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	stdout, stderr, err := runBinary(t, localstackEnv(t),
+		"exec", "--config", configJSON, "--", "sh", "-c", "echo $DB_PASSWORD:$API_KEY")
 
-	err := cmd.Run()
-	require.NoError(t, err, "exec failed: stderr=%s", stderr.String())
-	assert.Equal(t, "secret123:key456\n", stdout.String())
+	require.NoError(t, err, "exec failed: stderr=%s", stderr)
+	assert.Equal(t, "secret123:key456\n", stdout)
 }
 
 func TestIntegration_ExecInheritsAndOverrides(t *testing.T) {
 	ctx := context.Background()
-	cfg := testLS.MustAWSConfig(t, ctx)
-	client := awsssm.NewFromConfig(cfg)
-	endpoint := testLS.MustEndpoint(t, ctx)
-
-	// Seed a parameter that will override an existing env var
+	client := awsssm.NewFromConfig(testLS.MustAWSConfig(t, ctx))
 	seedParameter(t, ctx, client, "/exec-test/override", "from-ssm")
 
 	configJSON := `{"secrets":{"OVERRIDE_VAR":{"source":"aws_ssm","ref":"/exec-test/override"}}}`
 
-	// Run with an existing OVERRIDE_VAR that should be replaced by SSM value
-	// Also test that INHERITED_VAR is preserved
-	cmd := exec.Command(testBinary, "exec", "--config", configJSON, "--", "sh", "-c", "echo $OVERRIDE_VAR:$INHERITED_VAR")
-	cmd.Env = []string{
-		"AWS_ACCESS_KEY_ID=test",
-		"AWS_SECRET_ACCESS_KEY=test",
-		"AWS_REGION=us-east-1",
-		"AWS_ENDPOINT_URL=" + endpoint,
-		"PATH=/usr/bin:/bin",
-		"OVERRIDE_VAR=original-value",
-		"INHERITED_VAR=kept",
-	}
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	// The resolved value replaces OVERRIDE_VAR; INHERITED_VAR passes through.
+	env := localstackEnv(t, "OVERRIDE_VAR=original-value", "INHERITED_VAR=kept")
+	stdout, stderr, err := runBinary(t, env,
+		"exec", "--config", configJSON, "--", "sh", "-c", "echo $OVERRIDE_VAR:$INHERITED_VAR")
 
-	err := cmd.Run()
-	require.NoError(t, err, "exec failed: stderr=%s", stderr.String())
-	assert.Equal(t, "from-ssm:kept\n", stdout.String())
+	require.NoError(t, err, "exec failed: stderr=%s", stderr)
+	assert.Equal(t, "from-ssm:kept\n", stdout)
 }
 
 func TestIntegration_ExecWithMissingParameter(t *testing.T) {
-	ctx := context.Background()
-	endpoint := testLS.MustEndpoint(t, ctx)
-
-	// Reference a parameter that doesn't exist
 	configJSON := `{"secrets":{"MISSING":{"source":"aws_ssm","ref":"/nonexistent/param"}}}`
 
-	cmd := exec.Command(testBinary, "exec", "--config", configJSON, "--", "echo", "should-not-print")
-	cmd.Env = []string{
-		"AWS_ACCESS_KEY_ID=test",
-		"AWS_SECRET_ACCESS_KEY=test",
-		"AWS_REGION=us-east-1",
-		"AWS_ENDPOINT_URL=" + endpoint,
-		"PATH=/usr/bin:/bin",
-	}
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+	_, stderr, err := runBinary(t, localstackEnv(t),
+		"exec", "--config", configJSON, "--", "echo", "should-not-print")
 
-	err := cmd.Run()
 	require.Error(t, err, "should fail with missing parameter")
-	assert.Contains(t, stderr.String(), "missing required secrets")
+	assert.Contains(t, stderr, "missing required secrets")
 }
 
 func TestIntegration_ValidateWithTemplateRefs(t *testing.T) {
 	configJSON := `{"secrets":{"DB_PASSWORD":{"source":"aws_ssm","ref":"/validate-test/{{.STAGE}}/db-password"}}}`
 
-	cmd := exec.Command(testBinary, "validate", "--config", configJSON, "--var", "STAGE=prod", "--debug")
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	stdout, stderr, err := runBinary(t, nil,
+		"validate", "--config", configJSON, "--var", "STAGE=prod", "--debug")
 
-	err := cmd.Run()
-	require.NoError(t, err, "validate failed: stderr=%s", stderr.String())
-	assert.Contains(t, stdout.String(), `"ref": "/validate-test/prod/db-password"`)
-	assert.Empty(t, stderr.String())
+	require.NoError(t, err, "validate failed: stderr=%s", stderr)
+	assert.Contains(t, stdout, `"ref": "/validate-test/prod/db-password"`)
+	assert.Empty(t, stderr)
 }
 
 func TestIntegration_ValidateWithTemplateRefsMissingVar(t *testing.T) {
 	configJSON := `{"secrets":{"DB_PASSWORD":{"source":"aws_ssm","ref":"/validate-test/{{.STAGE}}/db-password"}}}`
 
-	cmd := exec.Command(testBinary, "validate", "--config", configJSON)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+	_, stderr, err := runBinary(t, nil, "validate", "--config", configJSON)
 
-	err := cmd.Run()
 	require.Error(t, err, "validate should fail when required template var is missing")
-	assert.Contains(t, stderr.String(), `map has no entry for key "STAGE"`)
+	assert.Contains(t, stderr, `map has no entry for key "STAGE"`)
 }
 
 func TestIntegration_FetchWithTemplateRefs(t *testing.T) {
 	ctx := context.Background()
-	cfg := testLS.MustAWSConfig(t, ctx)
-	client := awsssm.NewFromConfig(cfg)
-	endpoint := testLS.MustEndpoint(t, ctx)
-
+	client := awsssm.NewFromConfig(testLS.MustAWSConfig(t, ctx))
 	seedParameter(t, ctx, client, "/fetch-test/prod/db-password", "fetch-secret")
 
 	configJSON := `{"secrets":{"DB_PASSWORD":{"source":"aws_ssm","ref":"/fetch-test/{{.STAGE}}/db-password"}}}`
 
-	cmd := exec.Command(testBinary, "fetch", "--config", configJSON, "--var", "STAGE=prod")
-	cmd.Env = []string{
-		"AWS_ACCESS_KEY_ID=test",
-		"AWS_SECRET_ACCESS_KEY=test",
-		"AWS_REGION=us-east-1",
-		"AWS_ENDPOINT_URL=" + endpoint,
-		"PATH=/usr/bin:/bin",
-	}
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	stdout, stderr, err := runBinary(t, localstackEnv(t),
+		"fetch", "--config", configJSON, "--var", "STAGE=prod")
 
-	err := cmd.Run()
-	require.NoError(t, err, "fetch failed: stderr=%s", stderr.String())
-	assert.Equal(t, "DB_PASSWORD=fetch-secret\n", stdout.String())
-	assert.Empty(t, stderr.String())
+	require.NoError(t, err, "fetch failed: stderr=%s", stderr)
+	assert.Equal(t, "DB_PASSWORD=fetch-secret\n", stdout)
+	assert.Empty(t, stderr)
 }
 
 func TestIntegration_FetchWithSecretsManager(t *testing.T) {
 	ctx := context.Background()
-	cfg := testLS.MustAWSConfig(t, ctx)
-	client := awssecretsmanager.NewFromConfig(cfg)
-	endpoint := testLS.MustEndpoint(t, ctx)
-
+	client := awssecretsmanager.NewFromConfig(testLS.MustAWSConfig(t, ctx))
 	_, err := client.CreateSecret(ctx, &awssecretsmanager.CreateSecretInput{
 		Name:         aws.String("fetch-sm-api-key"),
 		SecretString: aws.String("sm-secret"),
@@ -342,33 +304,18 @@ func TestIntegration_FetchWithSecretsManager(t *testing.T) {
 
 	configJSON := `{"secrets":{"API_KEY":{"source":"aws_secretsmanager","ref":"fetch-sm-api-key"}}}`
 
-	cmd := exec.Command(testBinary, "fetch", "--config", configJSON)
-	cmd.Env = []string{
-		"AWS_ACCESS_KEY_ID=test",
-		"AWS_SECRET_ACCESS_KEY=test",
-		"AWS_REGION=us-east-1",
-		"AWS_ENDPOINT_URL=" + endpoint,
-		"PATH=/usr/bin:/bin",
-	}
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	stdout, stderr, err := runBinary(t, localstackEnv(t), "fetch", "--config", configJSON)
 
-	err = cmd.Run()
-	require.NoError(t, err, "fetch failed: stderr=%s", stderr.String())
-	assert.Equal(t, "API_KEY=sm-secret\n", stdout.String())
-	assert.Empty(t, stderr.String())
+	require.NoError(t, err, "fetch failed: stderr=%s", stderr)
+	assert.Equal(t, "API_KEY=sm-secret\n", stdout)
+	assert.Empty(t, stderr)
 }
 
 func TestIntegration_FetchWithMixedAWSBackends(t *testing.T) {
 	ctx := context.Background()
 	cfg := testLS.MustAWSConfig(t, ctx)
-	ssmClient := awsssm.NewFromConfig(cfg)
-	smClient := awssecretsmanager.NewFromConfig(cfg)
-	endpoint := testLS.MustEndpoint(t, ctx)
-
-	seedParameter(t, ctx, ssmClient, "/fetch-mixed/db-password", "ssm-secret")
-	_, err := smClient.CreateSecret(ctx, &awssecretsmanager.CreateSecretInput{
+	seedParameter(t, ctx, awsssm.NewFromConfig(cfg), "/fetch-mixed/db-password", "ssm-secret")
+	_, err := awssecretsmanager.NewFromConfig(cfg).CreateSecret(ctx, &awssecretsmanager.CreateSecretInput{
 		Name:         aws.String("fetch-mixed-api-key"),
 		SecretString: aws.String("sm-secret"),
 	})
@@ -376,50 +323,26 @@ func TestIntegration_FetchWithMixedAWSBackends(t *testing.T) {
 
 	configJSON := `{"secrets":{"DB_PASSWORD":{"source":"aws_ssm","ref":"/fetch-mixed/db-password"},"API_KEY":{"source":"aws_secretsmanager","ref":"fetch-mixed-api-key"}}}`
 
-	cmd := exec.Command(testBinary, "fetch", "--config", configJSON)
-	cmd.Env = []string{
-		"AWS_ACCESS_KEY_ID=test",
-		"AWS_SECRET_ACCESS_KEY=test",
-		"AWS_REGION=us-east-1",
-		"AWS_ENDPOINT_URL=" + endpoint,
-		"PATH=/usr/bin:/bin",
-	}
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	stdout, stderr, err := runBinary(t, localstackEnv(t), "fetch", "--config", configJSON)
 
-	err = cmd.Run()
-	require.NoError(t, err, "fetch failed: stderr=%s", stderr.String())
-	assert.Equal(t, "API_KEY=sm-secret\nDB_PASSWORD=ssm-secret\n", stdout.String())
-	assert.Empty(t, stderr.String())
+	require.NoError(t, err, "fetch failed: stderr=%s", stderr)
+	assert.Equal(t, "API_KEY=sm-secret\nDB_PASSWORD=ssm-secret\n", stdout)
+	assert.Empty(t, stderr)
 }
 
 func TestIntegration_ExecWithTemplateRefs(t *testing.T) {
 	ctx := context.Background()
-	cfg := testLS.MustAWSConfig(t, ctx)
-	client := awsssm.NewFromConfig(cfg)
-	endpoint := testLS.MustEndpoint(t, ctx)
-
+	client := awsssm.NewFromConfig(testLS.MustAWSConfig(t, ctx))
 	seedParameter(t, ctx, client, "/exec-template/prod/api-key", "exec-secret")
 
 	configJSON := `{"secrets":{"API_KEY":{"source":"aws_ssm","ref":"/exec-template/{{.STAGE}}/api-key"}}}`
 
-	cmd := exec.Command(testBinary, "exec", "--config", configJSON, "--var", "STAGE=prod", "--", "sh", "-c", "echo $API_KEY")
-	cmd.Env = []string{
-		"AWS_ACCESS_KEY_ID=test",
-		"AWS_SECRET_ACCESS_KEY=test",
-		"AWS_REGION=us-east-1",
-		"AWS_ENDPOINT_URL=" + endpoint,
-		"PATH=/usr/bin:/bin",
-	}
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	stdout, stderr, err := runBinary(t, localstackEnv(t),
+		"exec", "--config", configJSON, "--var", "STAGE=prod", "--", "sh", "-c", "echo $API_KEY")
 
-	err := cmd.Run()
-	require.NoError(t, err, "exec failed: stderr=%s", stderr.String())
-	assert.Equal(t, "exec-secret\n", stdout.String())
-	assert.Empty(t, stderr.String())
+	require.NoError(t, err, "exec failed: stderr=%s", stderr)
+	assert.Equal(t, "exec-secret\n", stdout)
+	assert.Empty(t, stderr)
 }
 
 // Validation now runs through the registry, so the CLI must accept every
@@ -432,24 +355,20 @@ func TestIntegration_ValidateAcceptsEveryRegisteredBackend(t *testing.T) {
 	}
 	configJSON := `{"secrets":{` + strings.Join(entries, ",") + `}}`
 
-	cmd := exec.Command(testBinary, "validate", "--config", configJSON)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+	_, stderr, err := runBinary(t, nil, "validate", "--config", configJSON)
 
-	require.NoError(t, cmd.Run(), "validate failed: stderr=%s", stderr.String())
+	require.NoError(t, err, "validate failed: stderr=%s", stderr)
 }
 
 func TestIntegration_ValidateRejectsUnknownBackend(t *testing.T) {
 	configJSON := `{"secrets":{"NOPE":{"source":"vault","ref":"secret/data/app"}}}`
 
-	cmd := exec.Command(testBinary, "validate", "--config", configJSON)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+	_, stderr, err := runBinary(t, nil, "validate", "--config", configJSON)
 
-	require.Error(t, cmd.Run(), "validate should reject an unregistered source")
+	require.Error(t, err, "validate should reject an unregistered source")
 	// "unknown source" is the registry's wording; pkg/config's own fallback says
 	// "unsupported source", so this fails if validation stops consulting the registry.
-	assert.Contains(t, stderr.String(),
+	assert.Contains(t, stderr,
 		`unknown source "vault": supported sources are '`+strings.Join(variantSources, "', '")+`'`,
 		"the message should list exactly what this variant registers")
 }
