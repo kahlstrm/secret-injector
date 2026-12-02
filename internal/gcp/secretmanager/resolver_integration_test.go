@@ -9,6 +9,8 @@ import (
 	"hash/crc32"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -99,4 +101,34 @@ func TestIntegration_SecretManagerResolverContract(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, map[string]string{bare: seeded[bare], full: seeded[bare]}, actual)
 	})
+}
+
+// The SDK enables debug logging from the environment and, at that level, prints
+// response bodies. A resolver built by the production constructor must stay silent.
+func TestIntegration_SecretManagerIgnoresSDKDebugLogging(t *testing.T) {
+	const (
+		ref   = "projects/debug-logging/secrets/payload/versions/latest"
+		value = "debug-logging-secret-value"
+	)
+	t.Setenv("GOOGLE_SDK_GO_LOGGING_LEVEL", "debug")
+
+	// The SDK's default logger captures os.Stderr when the client is built.
+	captured, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+	require.NoError(t, err)
+	original := os.Stderr
+	os.Stderr = captured
+	t.Cleanup(func() { os.Stderr = original })
+
+	resolver := NewResolverFromOptions(Options{}, startFakeServer(t, map[string]string{ref: value})...)
+
+	actual, err := resolver.Resolve(t.Context(), []string{ref})
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{ref: value}, actual)
+
+	os.Stderr = original
+	require.NoError(t, captured.Close())
+	logged, err := os.ReadFile(captured.Name())
+	require.NoError(t, err)
+	assert.NotContains(t, string(logged), base64.StdEncoding.EncodeToString([]byte(value)))
+	assert.Empty(t, string(logged))
 }

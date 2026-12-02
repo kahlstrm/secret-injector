@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -25,6 +26,11 @@ type secretManagerClient interface {
 }
 
 const cloudPlatformScope = "https://www.googleapis.com/auth/cloud-platform"
+
+// silentLogger overrides the SDK's own logger. Left to its default, setting
+// GOOGLE_SDK_GO_LOGGING_LEVEL=debug makes the client print every response body
+// to stderr: the secret payloads and the access tokens that fetch them.
+var silentLogger = slog.New(slog.DiscardHandler)
 
 // ErrProjectRequired indicates a short ref was used without a configured project.
 var ErrProjectRequired = errors.New("gcp project required to resolve short secret refs")
@@ -80,18 +86,9 @@ func NewResolverFromOptions(opts Options, clientOptions ...option.ClientOption) 
 	return &Resolver{
 		project: opts.Project,
 		newClient: func(ctx context.Context) (secretManagerClient, error) {
-			var clientOpts []option.ClientOption
-			if opts.CredentialsFile != "" {
-				// option.WithCredentialsFile is deprecated for handing a path
-				// straight to the client.
-				creds, err := gcpcredentials.DetectDefault(&gcpcredentials.DetectOptions{
-					CredentialsFile: opts.CredentialsFile,
-					Scopes:          []string{cloudPlatformScope},
-				})
-				if err != nil {
-					return nil, fmt.Errorf("load gcp credentials: %w", err)
-				}
-				clientOpts = append(clientOpts, option.WithAuthCredentials(creds))
+			clientOpts, err := baseClientOptions(opts)
+			if err != nil {
+				return nil, err
 			}
 			clientOpts = append(clientOpts, clientOptions...)
 
@@ -104,6 +101,25 @@ func NewResolverFromOptions(opts Options, clientOptions ...option.ClientOption) 
 			return client, nil
 		},
 	}
+}
+
+// baseClientOptions builds the options every client is created with.
+func baseClientOptions(opts Options) ([]option.ClientOption, error) {
+	clientOpts := []option.ClientOption{option.WithLogger(silentLogger)}
+	if opts.CredentialsFile != "" {
+		// option.WithCredentialsFile is deprecated for handing a path
+		// straight to the client.
+		creds, err := gcpcredentials.DetectDefault(&gcpcredentials.DetectOptions{
+			CredentialsFile: opts.CredentialsFile,
+			Scopes:          []string{cloudPlatformScope},
+			Logger:          silentLogger,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("load gcp credentials: %w", err)
+		}
+		clientOpts = append(clientOpts, option.WithAuthCredentials(creds))
+	}
+	return clientOpts, nil
 }
 
 // Resolve accepts a full resource name ("projects/p/secrets/name/versions/1") or a
