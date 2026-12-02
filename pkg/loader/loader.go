@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -61,57 +63,33 @@ func (r *Registry) Validate(cfg cfgpkg.Config) error {
 // ResolveAll loads all secrets from cfg using resolvers built from the registry's providers.
 // Returns a map of env var name -> secret value.
 func (r *Registry) ResolveAll(ctx context.Context, cfg cfgpkg.Config) (map[string]string, error) {
-	// Group refs by source and track which env vars map to which ref.
-	bySource := make(map[string]map[string][]envBinding) // source -> ref -> []env bindings
-	for env, entry := range cfg.Secrets {
-		if !r.hasSource(entry.Source) {
-			return nil, fmt.Errorf("%w: %s", ErrUnknownSource, entry.Source)
-		}
-		refBindings, ok := bySource[entry.Source]
-		if !ok {
-			refBindings = make(map[string][]envBinding)
-			bySource[entry.Source] = refBindings
-		}
-		refBindings[entry.Ref] = append(refBindings[entry.Ref], envBinding{env: env, optional: entry.Optional})
+	bySource, err := r.groupBySource(cfg)
+	if err != nil {
+		return nil, err
 	}
 
 	out := make(map[string]string, len(cfg.Secrets))
 	var missingRequired []string
 
-	// For each source, resolve unique refs once and map results back to env names.
-	for source, refToEnvs := range bySource {
+	for source, bindingsByRef := range bySource {
 		resolver, err := r.resolverForSource(ctx, source)
 		if err != nil {
 			return nil, err
 		}
 
-		var refs []string
-		for ref := range refToEnvs {
-			refs = append(refs, ref)
-		}
-
-		values, err := resolver.Resolve(ctx, refs)
+		values, err := resolver.Resolve(ctx, slices.Collect(maps.Keys(bindingsByRef)))
 		if err != nil {
 			return nil, err
 		}
 
-		for ref, bindings := range refToEnvs {
-			val, ok := values[ref]
-			if !ok {
+		for ref, bindings := range bindingsByRef {
+			if val, ok := values[ref]; ok {
 				for _, binding := range bindings {
-					if binding.optional {
-						if r != nil && r.onWarning != nil {
-							r.onWarning(ctx, fmt.Sprintf("optional secret not found for env %q (source %q, ref %q)", binding.env, source, ref))
-						}
-						continue
-					}
-					missingRequired = append(missingRequired, fmt.Sprintf("env %q (source %q, ref %q)", binding.env, source, ref))
+					out[binding.env] = val
 				}
 				continue
 			}
-			for _, binding := range bindings {
-				out[binding.env] = val
-			}
+			missingRequired = append(missingRequired, r.reportMissing(ctx, source, ref, bindings)...)
 		}
 	}
 
@@ -121,6 +99,40 @@ func (r *Registry) ResolveAll(ctx context.Context, cfg cfgpkg.Config) (map[strin
 	}
 
 	return out, nil
+}
+
+// groupBySource maps each source to its refs and the env vars bound to each
+// ref, so a ref is requested once however many variables use it.
+func (r *Registry) groupBySource(cfg cfgpkg.Config) (map[string]map[string][]envBinding, error) {
+	bySource := make(map[string]map[string][]envBinding)
+	for env, entry := range cfg.Secrets {
+		if !r.hasSource(entry.Source) {
+			return nil, fmt.Errorf("%w: %s", ErrUnknownSource, entry.Source)
+		}
+		bindingsByRef, ok := bySource[entry.Source]
+		if !ok {
+			bindingsByRef = make(map[string][]envBinding)
+			bySource[entry.Source] = bindingsByRef
+		}
+		bindingsByRef[entry.Ref] = append(bindingsByRef[entry.Ref], envBinding{env: env, optional: entry.Optional})
+	}
+	return bySource, nil
+}
+
+// reportMissing warns about each optional binding of a ref that was not found
+// and returns a description of each required one.
+func (r *Registry) reportMissing(ctx context.Context, source, ref string, bindings []envBinding) []string {
+	var required []string
+	for _, binding := range bindings {
+		if !binding.optional {
+			required = append(required, fmt.Sprintf("env %q (source %q, ref %q)", binding.env, source, ref))
+			continue
+		}
+		if r.onWarning != nil {
+			r.onWarning(ctx, fmt.Sprintf("optional secret not found for env %q (source %q, ref %q)", binding.env, source, ref))
+		}
+	}
+	return required
 }
 
 func (r *Registry) hasSource(source string) bool {

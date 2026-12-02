@@ -129,6 +129,26 @@ func TestRegistry_ResolveAll_MissingOptionalWarnsAndContinues(t *testing.T) {
 	assert.Contains(t, warnings[0], "optional secret not found for env \"OPTIONAL\"")
 }
 
+func TestRegistry_ResolveAll_MissingRefSharedByOptionalAndRequired(t *testing.T) {
+	cfg := cfgpkg.Config{Secrets: cfgpkg.Secrets{
+		"OPTIONAL": {Source: "aws_ssm", Ref: "/missing", Optional: true},
+		"REQUIRED": {Source: "aws_ssm", Ref: "/missing"},
+	}}
+
+	provider := &fakeProvider{source: "aws_ssm", resolver: &fakeResolver{result: map[string]string{}}}
+	var warnings []string
+	warn := func(_ context.Context, msg string) { warnings = append(warnings, msg) }
+	reg := New(warn, provider)
+
+	_, err := reg.ResolveAll(context.Background(), cfg)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `env "REQUIRED"`)
+	assert.NotContains(t, err.Error(), `env "OPTIONAL"`)
+	require.Len(t, warnings, 1)
+	assert.Contains(t, warnings[0], `env "OPTIONAL"`)
+}
+
 func assertUniqueRefs(t *testing.T, refs []string) {
 	t.Helper()
 	seen := make(map[string]struct{}, len(refs))
