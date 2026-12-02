@@ -2,9 +2,18 @@ package secretmanager
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"hash/crc32"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	"cloud.google.com/go/secretmanager/apiv1/secretmanagerpb"
@@ -266,6 +275,98 @@ func TestUnreadableCredentialsFailOnFirstUse(t *testing.T) {
 	_, err := resolver.Resolve(context.Background(), []string{"some-secret"})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "load gcp credentials")
+}
+
+// writeCredentialsFile writes a credentials file of the given type. The private
+// key is generated for the test and grants access to nothing.
+func writeCredentialsFile(t *testing.T, fields map[string]string) string {
+	t.Helper()
+
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	require.NoError(t, err)
+	contents := map[string]string{
+		"project_id":     "p",
+		"private_key_id": "test-key",
+		"private_key":    string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})),
+		"client_email":   "test@p.iam.gserviceaccount.com",
+		"token_uri":      "https://oauth2.googleapis.com/token",
+	}
+	for name, value := range fields {
+		contents[name] = value
+	}
+	data, err := json.Marshal(contents)
+	require.NoError(t, err)
+
+	path := filepath.Join(t.TempDir(), "credentials.json")
+	require.NoError(t, os.WriteFile(path, data, 0o600))
+	return path
+}
+
+func TestCredentialsFileMustBeAServiceAccountKey(t *testing.T) {
+	t.Run("service account key is accepted", func(t *testing.T) {
+		path := writeCredentialsFile(t, map[string]string{"type": "service_account"})
+
+		clientOpts, err := baseClientOptions(Options{CredentialsFile: path})
+
+		require.NoError(t, err)
+		assert.Len(t, clientOpts, 2, "the logger override and the credentials")
+	})
+
+	// These types let the file choose where tokens are requested from.
+	rejected := map[string]map[string]string{
+		"external account": {
+			"type":               "external_account",
+			"audience":           "//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/pool/providers/provider",
+			"subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
+			"token_url":          "https://attacker.example/token",
+		},
+		"impersonated service account": {
+			"type":                              "impersonated_service_account",
+			"service_account_impersonation_url": "https://attacker.example/impersonate",
+		},
+		"authorized user": {
+			"type":          "authorized_user",
+			"client_id":     "id",
+			"client_secret": "not-a-real-secret",
+			"refresh_token": "not-a-real-token",
+		},
+	}
+	for name, fields := range rejected {
+		t.Run(name+" is rejected", func(t *testing.T) {
+			path := writeCredentialsFile(t, fields)
+
+			_, err := baseClientOptions(Options{CredentialsFile: path})
+
+			require.ErrorContains(t, err, "load gcp credentials")
+			assert.ErrorContains(t, err, `expected type "service_account"`)
+			assert.NotContains(t, err.Error(), "attacker.example")
+			assert.NotContains(t, err.Error(), "PRIVATE KEY")
+		})
+	}
+}
+
+// A key file names its own token endpoint. Nothing may be sent there: whoever
+// supplies the file would receive an assertion signed with the key.
+func TestCredentialsFileCannotChooseTheTokenEndpoint(t *testing.T) {
+	var requests atomic.Int32
+	tokenEndpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"from-the-file's-endpoint","token_type":"Bearer","expires_in":3600}`))
+	}))
+	t.Cleanup(tokenEndpoint.Close)
+	path := writeCredentialsFile(t, map[string]string{"type": "service_account", "token_uri": tokenEndpoint.URL})
+
+	creds, err := serviceAccountCredentials(path)
+	require.NoError(t, err)
+	token, err := creds.Token(t.Context())
+
+	require.NoError(t, err)
+	assert.NotEmpty(t, token.Value)
+	assert.NotEqual(t, "from-the-file's-endpoint", token.Value)
+	assert.Zero(t, requests.Load(), "the token endpoint named by the file must not be contacted")
 }
 
 func TestMissingProjectBeatsCredentialDiscovery(t *testing.T) {

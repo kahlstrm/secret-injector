@@ -13,6 +13,7 @@ import (
 	"sync"
 	"unicode/utf8"
 
+	gcpauth "cloud.google.com/go/auth"
 	gcpcredentials "cloud.google.com/go/auth/credentials"
 	secretmanager "cloud.google.com/go/secretmanager/apiv1"
 	"cloud.google.com/go/secretmanager/apiv1/secretmanagerpb"
@@ -132,19 +133,33 @@ func NewResolverFromOptions(opts Options, clientOptions ...option.ClientOption) 
 func baseClientOptions(opts Options) ([]option.ClientOption, error) {
 	clientOpts := []option.ClientOption{option.WithLogger(silentLogger)}
 	if opts.CredentialsFile != "" {
-		// option.WithCredentialsFile is deprecated for handing a path
-		// straight to the client.
-		creds, err := gcpcredentials.DetectDefault(&gcpcredentials.DetectOptions{
-			CredentialsFile: opts.CredentialsFile,
-			Scopes:          []string{cloudPlatformScope},
-			Logger:          silentLogger,
-		})
+		// Only a service account key is accepted. Loading a file of any type,
+		// as option.WithCredentialsFile and DetectOptions.CredentialsFile do, is
+		// deprecated by the SDK: an external-account or impersonation
+		// configuration names the URLs that tokens are requested from and
+		// sent to. Those types remain available through Application Default
+		// Credentials.
+		creds, err := serviceAccountCredentials(opts.CredentialsFile)
 		if err != nil {
 			return nil, fmt.Errorf("load gcp credentials: %w", err)
 		}
 		clientOpts = append(clientOpts, option.WithAuthCredentials(creds))
 	}
 	return clientOpts, nil
+}
+
+// serviceAccountCredentials loads a service account key that authenticates with
+// tokens it signs itself. The key file also names a token endpoint
+// ("token_uri"), and a token exchange would post an assertion signed with the
+// key to whatever URL the file gives. A self-signed token needs no exchange, so
+// the file cannot choose where anything is sent. The client does the same for a
+// service account key it finds through Application Default Credentials.
+func serviceAccountCredentials(path string) (*gcpauth.Credentials, error) {
+	return gcpcredentials.NewCredentialsFromFile(gcpcredentials.ServiceAccount, path, &gcpcredentials.DetectOptions{
+		Scopes:           []string{cloudPlatformScope},
+		UseSelfSignedJWT: true,
+		Logger:           silentLogger,
+	})
 }
 
 // Resolve accepts a full resource name ("projects/p/secrets/name/versions/1") or a
