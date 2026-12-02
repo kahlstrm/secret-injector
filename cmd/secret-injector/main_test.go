@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,39 +15,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/urfave/cli/v3"
 )
-
-func captureOutput(t *testing.T, fn func() error) (stdout string, stderr string, runErr error) {
-	t.Helper()
-
-	stdoutR, stdoutW, err := os.Pipe()
-	require.NoError(t, err)
-	stderrR, stderrW, err := os.Pipe()
-	require.NoError(t, err)
-
-	origStdout := os.Stdout
-	origStderr := os.Stderr
-	os.Stdout = stdoutW
-	os.Stderr = stderrW
-	defer func() {
-		os.Stdout = origStdout
-		os.Stderr = origStderr
-	}()
-
-	runErr = fn()
-
-	require.NoError(t, stdoutW.Close())
-	require.NoError(t, stderrW.Close())
-
-	stdoutBytes, err := io.ReadAll(stdoutR)
-	require.NoError(t, err)
-	stderrBytes, err := io.ReadAll(stderrR)
-	require.NoError(t, err)
-
-	require.NoError(t, stdoutR.Close())
-	require.NoError(t, stderrR.Close())
-
-	return string(stdoutBytes), string(stderrBytes), runErr
-}
 
 func TestShellQuote(t *testing.T) {
 	tests := []struct {
@@ -226,17 +192,12 @@ func TestAWSOptions(t *testing.T) {
 }
 
 func TestValidateCmd_WithVarSubstitution(t *testing.T) {
-	cmd := &cli.Command{Commands: []*cli.Command{validateCmd()}}
-
-	stdout, stderr, err := captureOutput(t, func() error {
-		return cmd.Run(context.Background(), []string{
-			"app",
-			"validate",
-			"--config", `{"secrets":{"X":{"source":"aws_ssm","ref":"/app/{{.STAGE}}/db"}}}`,
-			"--var", "STAGE=prod",
-			"--debug",
-		})
-	})
+	stdout, stderr, err := runCommand(validateCmd(),
+		"validate",
+		"--config", `{"secrets":{"X":{"source":"aws_ssm","ref":"/app/{{.STAGE}}/db"}}}`,
+		"--var", "STAGE=prod",
+		"--debug",
+	)
 
 	require.NoError(t, err)
 	assert.Contains(t, stdout, `"source": "aws_ssm"`)
@@ -260,17 +221,12 @@ func TestValidateCmd_PrintsParsedConfig(t *testing.T) {
 }
 
 func TestValidateCmd_AllowsUnusedVar(t *testing.T) {
-	cmd := &cli.Command{Commands: []*cli.Command{validateCmd()}}
-
-	stdout, stderr, err := captureOutput(t, func() error {
-		return cmd.Run(context.Background(), []string{
-			"app",
-			"validate",
-			"--config", `{"secrets":{"X":{"source":"aws_ssm","ref":"/app/{{.STAGE}}/db"}}}`,
-			"--var", "STAGE=prod",
-			"--var", "EXTRA=value",
-		})
-	})
+	stdout, stderr, err := runCommand(validateCmd(),
+		"validate",
+		"--config", `{"secrets":{"X":{"source":"aws_ssm","ref":"/app/{{.STAGE}}/db"}}}`,
+		"--var", "STAGE=prod",
+		"--var", "EXTRA=value",
+	)
 
 	require.NoError(t, err)
 	assert.Empty(t, stdout)
@@ -305,16 +261,11 @@ func TestValidateCmd_UnknownSourceFails(t *testing.T) {
 }
 
 func TestFetchCmd_AllowsUnusedVar(t *testing.T) {
-	cmd := &cli.Command{Commands: []*cli.Command{fetchCmd()}}
-
-	stdout, stderr, err := captureOutput(t, func() error {
-		return cmd.Run(context.Background(), []string{
-			"app",
-			"fetch",
-			"--config", `{"secrets":{}}`,
-			"--var", "EXTRA=value",
-		})
-	})
+	stdout, stderr, err := runCommand(fetchCmd(),
+		"fetch",
+		"--config", `{"secrets":{}}`,
+		"--var", "EXTRA=value",
+	)
 
 	require.NoError(t, err)
 	assert.Empty(t, stdout)
@@ -322,8 +273,6 @@ func TestFetchCmd_AllowsUnusedVar(t *testing.T) {
 }
 
 func TestValidateCmd_ConfigFileOverridesDefault(t *testing.T) {
-	cmd := &cli.Command{Commands: []*cli.Command{validateCmd()}}
-
 	configDir := t.TempDir()
 	t.Chdir(configDir)
 	err := os.WriteFile("secret-injector.yaml", []byte("invalid: true\n"), 0o600)
@@ -333,15 +282,12 @@ func TestValidateCmd_ConfigFileOverridesDefault(t *testing.T) {
 	err = os.WriteFile(configPath, []byte("secrets:\n  X:\n    source: aws_ssm\n    ref: /app/{{.STAGE}}/db\n"), 0o600)
 	require.NoError(t, err)
 
-	stdout, stderr, runErr := captureOutput(t, func() error {
-		return cmd.Run(context.Background(), []string{
-			"app",
-			"validate",
-			"--config-file", configPath,
-			"--var", "STAGE=prod",
-			"--debug",
-		})
-	})
+	stdout, stderr, runErr := runCommand(validateCmd(),
+		"validate",
+		"--config-file", configPath,
+		"--var", "STAGE=prod",
+		"--debug",
+	)
 
 	require.NoError(t, runErr)
 	assert.Contains(t, stdout, `"ref": "/app/prod/db"`)
@@ -349,36 +295,25 @@ func TestValidateCmd_ConfigFileOverridesDefault(t *testing.T) {
 }
 
 func TestValidateCmd_ConfigFileStdin(t *testing.T) {
-	cmd := &cli.Command{Commands: []*cli.Command{validateCmd()}}
+	var stdout, stderr bytes.Buffer
+	root := &cli.Command{
+		Commands:  []*cli.Command{validateCmd()},
+		Reader:    strings.NewReader("secrets:\n  X:\n    source: aws_ssm\n    ref: /app/{{.STAGE}}/db\n"),
+		Writer:    &stdout,
+		ErrWriter: &stderr,
+	}
 
-	stdinR, stdinW, err := os.Pipe()
-	require.NoError(t, err)
-	_, err = stdinW.WriteString("secrets:\n  X:\n    source: aws_ssm\n    ref: /app/{{.STAGE}}/db\n")
-	require.NoError(t, err)
-	require.NoError(t, stdinW.Close())
-
-	origStdin := os.Stdin
-	os.Stdin = stdinR
-	defer func() {
-		os.Stdin = origStdin
-	}()
-	defer func() {
-		require.NoError(t, stdinR.Close())
-	}()
-
-	stdout, stderr, runErr := captureOutput(t, func() error {
-		return cmd.Run(context.Background(), []string{
-			"app",
-			"validate",
-			"--config-file", "-",
-			"--var", "STAGE=prod",
-			"--debug",
-		})
+	err := root.Run(context.Background(), []string{
+		"app",
+		"validate",
+		"--config-file", "-",
+		"--var", "STAGE=prod",
+		"--debug",
 	})
 
-	require.NoError(t, runErr)
-	assert.Contains(t, stdout, `"ref": "/app/prod/db"`)
-	assert.Empty(t, stderr)
+	require.NoError(t, err)
+	assert.Contains(t, stdout.String(), `"ref": "/app/prod/db"`)
+	assert.Empty(t, stderr.String())
 }
 
 func TestValidateCmd_DefaultConfigFile(t *testing.T) {
@@ -386,16 +321,11 @@ func TestValidateCmd_DefaultConfigFile(t *testing.T) {
 	err := os.WriteFile("secret-injector.yaml", []byte("secrets:\n  X:\n    source: aws_ssm\n    ref: /app/{{.STAGE}}/db\n"), 0o600)
 	require.NoError(t, err)
 
-	cmd := &cli.Command{Commands: []*cli.Command{validateCmd()}}
-
-	stdout, stderr, runErr := captureOutput(t, func() error {
-		return cmd.Run(context.Background(), []string{
-			"app",
-			"validate",
-			"--var", "STAGE=prod",
-			"--debug",
-		})
-	})
+	stdout, stderr, runErr := runCommand(validateCmd(),
+		"validate",
+		"--var", "STAGE=prod",
+		"--debug",
+	)
 
 	require.NoError(t, runErr)
 	assert.Contains(t, stdout, `"ref": "/app/prod/db"`)
@@ -595,66 +525,51 @@ func TestExecCmd_KeepExisting(t *testing.T) {
 	}
 }
 
-func TestExecCmd_Integration(t *testing.T) {
-	// Build the binary to a temp location
-	tmpDir := t.TempDir()
-	binary := filepath.Join(tmpDir, "secret-injector")
+// These run the built binary: exec replaces the process on success, and the
+// exit status is what a calling shell sees. Secrets are empty, so no backend is
+// contacted.
+func TestBuiltBinary(t *testing.T) {
+	binary := buildBinary(t, "")
+	const emptyConfig = `{"secrets":{}}`
 
-	buildCmd := exec.Command("go", "build", "-o", binary, ".")
-	buildCmd.Dir = "."
-	out, err := buildCmd.CombinedOutput()
-	require.NoError(t, err, "build failed: %s", string(out))
+	tests := []struct {
+		name string
+		env  []string
+		args []string
+		want string
+	}{
+		{
+			name: "exec runs the command",
+			args: []string{"exec", "--config", emptyConfig, "--", "echo", "hello"},
+			want: "hello\n",
+		},
+		{
+			name: "exec passes the environment through",
+			env:  []string{"TEST_INHERIT_VAR=inherited_value"},
+			args: []string{"exec", "--config", emptyConfig, "--", "/bin/sh", "-c", `printf '%s\n' "$TEST_INHERIT_VAR"`},
+			want: "inherited_value\n",
+		},
+		{
+			name: "fetch --format=export prints nothing for an empty config",
+			args: []string{"fetch", "--config", emptyConfig, "--format=export"},
+			want: "",
+		},
+	}
 
-	// Run exec with empty secrets config, executing 'echo hello'
-	// This tests the full flow without needing AWS credentials
-	runCmd := exec.Command(binary, "exec", "--config", `{"secrets":{}}`, "--", "echo", "hello")
-	var stdout, stderr bytes.Buffer
-	runCmd.Stdout = &stdout
-	runCmd.Stderr = &stderr
-	err = runCmd.Run()
-	require.NoError(t, err, "exec failed: stderr=%s", stderr.String())
-	assert.Equal(t, "hello\n", stdout.String())
-}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			runCmd := exec.Command(binary, tt.args...)
+			runCmd.Env = tt.env
+			var stdout, stderr bytes.Buffer
+			runCmd.Stdout = &stdout
+			runCmd.Stderr = &stderr
 
-func TestExecCmd_InheritsEnv(t *testing.T) {
-	// Build the binary to a temp location
-	tmpDir := t.TempDir()
-	binary := filepath.Join(tmpDir, "secret-injector")
+			err := runCmd.Run()
 
-	buildCmd := exec.Command("go", "build", "-o", binary, ".")
-	buildCmd.Dir = "."
-	out, err := buildCmd.CombinedOutput()
-	require.NoError(t, err, "build failed: %s", string(out))
-
-	// Run exec and verify it inherits environment.
-	runCmd := exec.Command(binary, "exec", "--config", `{"secrets":{}}`, "--", "/bin/sh", "-c", `printf '%s\n' "$TEST_INHERIT_VAR"`)
-	runCmd.Env = append(runCmd.Env, "TEST_INHERIT_VAR=inherited_value")
-	var stdout, stderr bytes.Buffer
-	runCmd.Stdout = &stdout
-	runCmd.Stderr = &stderr
-	err = runCmd.Run()
-	require.NoError(t, err, "exec failed: stderr=%s", stderr.String())
-	assert.Equal(t, "inherited_value\n", stdout.String())
-}
-
-func TestFetchCmd_FormatExport(t *testing.T) {
-	// Build the binary to a temp location
-	tmpDir := t.TempDir()
-	binary := filepath.Join(tmpDir, "secret-injector")
-
-	buildCmd := exec.Command("go", "build", "-o", binary, ".")
-	buildCmd.Dir = "."
-	out, err := buildCmd.CombinedOutput()
-	require.NoError(t, err, "build failed: %s", string(out))
-
-	// Test --format=export with empty secrets
-	runCmd := exec.Command(binary, "fetch", "--config", `{"secrets":{}}`, "--format=export")
-	var stdout, stderr bytes.Buffer
-	runCmd.Stdout = &stdout
-	runCmd.Stderr = &stderr
-	err = runCmd.Run()
-	require.NoError(t, err, "fetch --format=export failed: stderr=%s", stderr.String())
-	assert.Empty(t, stdout.String())
+			require.NoError(t, err, "stderr=%s", stderr.String())
+			assert.Equal(t, tt.want, stdout.String())
+		})
+	}
 }
 
 // runCommand runs one subcommand in-process under a root command and returns
@@ -727,6 +642,32 @@ func TestFetchCmd_Formats(t *testing.T) {
 	}
 }
 
+// The real command and registry, with nothing to resolve: no backend is
+// contacted, and only json prints anything.
+func TestFetchCmd_EmptyConfig(t *testing.T) {
+	tests := []struct {
+		args []string
+		want string
+	}{
+		{args: nil, want: ""},
+		{args: []string{"--format=env"}, want: ""},
+		{args: []string{"--format=export"}, want: ""},
+		{args: []string{"--format=json"}, want: "{}\n"},
+	}
+
+	for _, tt := range tests {
+		t.Run(strings.Join(tt.args, " "), func(t *testing.T) {
+			args := append([]string{"fetch", "--config", `{"secrets":{}}`}, tt.args...)
+
+			stdout, stderr, err := runCommand(fetchCmd(), args...)
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, stdout)
+			assert.Empty(t, stderr)
+		})
+	}
+}
+
 func TestFetchCmd_OptionalMissingSecretWarns(t *testing.T) {
 	const configJSON = `{"secrets":{` +
 		`"PRESENT":{"source":"fake","ref":"/remote/present"},` +
@@ -754,44 +695,6 @@ func TestFetchCmd_UnknownFormatSkipsResolution(t *testing.T) {
 	assert.Zero(t, provider.builds, "no backend should be contacted for an unknown format")
 }
 
-func TestFetchCmd_FormatFlag(t *testing.T) {
-	tests := []struct {
-		name    string
-		format  string
-		wantErr bool
-	}{
-		{name: "env format", format: "env", wantErr: false},
-		{name: "json format", format: "json", wantErr: false},
-		{name: "export format", format: "export", wantErr: false},
-		{name: "invalid format", format: "invalid", wantErr: true},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			cmd := &cli.Command{
-				Commands: []*cli.Command{fetchCmd()},
-			}
-			err := cmd.Run(context.Background(), []string{"app", "fetch", "--config", `{"secrets":{}}`, "--format=" + tt.format})
-			if tt.wantErr {
-				require.Error(t, err)
-				assert.Contains(t, err.Error(), "unknown format")
-			} else {
-				require.NoError(t, err)
-			}
-		})
-	}
-}
-
-func TestFetchCmd_DefaultFormat(t *testing.T) {
-	cmd := &cli.Command{
-		Commands: []*cli.Command{fetchCmd()},
-	}
-
-	// No --format flag should use env format (default)
-	err := cmd.Run(context.Background(), []string{"app", "fetch", "--config", `{"secrets":{}}`})
-	require.NoError(t, err)
-}
-
 // The config validator keeps its own source list, so a backend can be registered
 // and still be rejected before resolution.
 func TestValidateCmd_AcceptsEveryRegisteredSource(t *testing.T) {
@@ -799,14 +702,11 @@ func TestValidateCmd_AcceptsEveryRegisteredSource(t *testing.T) {
 
 	for _, source := range variantSources {
 		t.Run(source, func(t *testing.T) {
-			cmd := &cli.Command{Commands: []*cli.Command{validateCmd()}}
 
-			_, stderr, err := captureOutput(t, func() error {
-				return cmd.Run(context.Background(), []string{
-					"app", "validate",
-					"--config", `{"secrets":{"X":{"source":"` + source + `","ref":"some-ref"}}}`,
-				})
-			})
+			_, stderr, err := runCommand(validateCmd(),
+				"validate",
+				"--config", `{"secrets":{"X":{"source":"`+source+`","ref":"some-ref"}}}`,
+			)
 
 			require.NoError(t, err, "config validation rejected a registered source")
 			assert.Empty(t, stderr)

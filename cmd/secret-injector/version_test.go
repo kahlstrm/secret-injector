@@ -85,7 +85,7 @@ func TestResolveVersion(t *testing.T) {
 
 func TestVersionFlag_WithBuildMetadata(t *testing.T) {
 	ldflags := "-X main.version=1.2.3 -X main.commit=abc123 -X main.date=2026-02-28T00:00:00Z"
-	binary := buildVersionBinary(t, ldflags)
+	binary := buildBinary(t, ldflags)
 
 	runCmd := exec.Command(binary, "--version")
 	runOut, err := runCmd.CombinedOutput()
@@ -95,7 +95,7 @@ func TestVersionFlag_WithBuildMetadata(t *testing.T) {
 }
 
 func TestVersionFlag_WithoutBuildMetadata(t *testing.T) {
-	binary := buildVersionBinary(t, "")
+	binary := buildBinary(t, "")
 	info, err := buildinfo.ReadFile(binary)
 	require.NoError(t, err)
 
@@ -112,7 +112,8 @@ func TestVersionFlag_WithoutBuildMetadata(t *testing.T) {
 	assert.Equal(t, want, strings.TrimSpace(string(runOut)))
 }
 
-func buildVersionBinary(t *testing.T, ldflags string) string {
+// buildBinary builds the CLI into a test-owned directory and returns its path.
+func buildBinary(t *testing.T, ldflags string) string {
 	t.Helper()
 
 	binary := filepath.Join(t.TempDir(), "secret-injector")

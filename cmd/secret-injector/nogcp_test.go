@@ -3,12 +3,10 @@
 package main
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/urfave/cli/v3"
 
 	"github.com/kahlstrm/secret-injector/pkg/loader"
 )
@@ -20,14 +18,10 @@ var variantSources = []string{"aws_secretsmanager", "aws_ssm"}
 // A config written for the gcp variant must fail validation here with an error
 // that names the backends this binary was built with.
 func TestValidateCmd_RejectsGCPSourceWithoutTag(t *testing.T) {
-	cmd := &cli.Command{Commands: []*cli.Command{validateCmd()}}
-
-	_, _, err := captureOutput(t, func() error {
-		return cmd.Run(context.Background(), []string{
-			"app", "validate",
-			"--config", `{"secrets":{"X":{"source":"gcp_secretmanager","ref":"some-ref"}}}`,
-		})
-	})
+	_, _, err := runCommand(validateCmd(),
+		"validate",
+		"--config", `{"secrets":{"X":{"source":"gcp_secretmanager","ref":"some-ref"}}}`,
+	)
 
 	require.ErrorIs(t, err, loader.ErrUnknownSource)
 	assert.Contains(t, err.Error(),
