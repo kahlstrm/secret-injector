@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -216,6 +218,73 @@ aws_secret_access_key = profile-secret
 
 	require.Error(t, err)
 	assert.Contains(t, stderr.String(), "AWS region is required: selected AWS profile has no region")
+}
+
+// A credential_process helper prints the secret access key on stdout. When the
+// SDK cannot use that output it quotes all of it in its error, which must not
+// reach the terminal or a log.
+func TestIntegration_CredentialProcessOutputIsNotPrinted(t *testing.T) {
+	const marker = "HELPER-SECRET-MARKER"
+	helper := filepath.Join(t.TempDir(), "helper.sh")
+	script := "#!/bin/sh\nprintf '%s' '{\"Version\":1,\"AccessKeyId\":\"AKIAEXAMPLE\",\"SecretAccessKey\":\"" + marker + "\",\"Expiration\":\"not-a-time\"}'\n"
+	require.NoError(t, os.WriteFile(helper, []byte(script), 0o700))
+	profilePath := testutil.WriteSharedConfig(t, fmt.Sprintf(`[profile injector]
+region = us-east-1
+endpoint_url = %s
+credential_process = %s
+`, unreachableEndpoint, helper))
+
+	for _, source := range []string{"aws_ssm", "aws_secretsmanager"} {
+		configJSON := fmt.Sprintf(`{"secrets":{"VALUE":{"source":%q,"ref":"/credential-process/value"}}}`, source)
+
+		stdout, stderr, err := runBinary(t, isolatedAWSEnv(t, profilePath), "fetch", "--aws-profile", "injector", "--config", configJSON)
+
+		require.Error(t, err, source)
+		assert.Contains(t, stderr, "credential_process", source)
+		assert.NotContains(t, stderr, marker, source)
+		assert.Empty(t, stdout, source)
+	}
+}
+
+// The instance metadata service answers with the credentials of the instance's
+// role, and the SDK quotes what it answered in its errors. That must not reach
+// the terminal or a log.
+func TestIntegration_InstanceMetadataResponseIsNotPrinted(t *testing.T) {
+	const marker = "INSTANCE-SECRET-MARKER"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPut:
+			_, _ = w.Write([]byte("token"))
+		case strings.HasSuffix(r.URL.Path, "/security-credentials/"):
+			_, _ = w.Write([]byte("role"))
+		default:
+			_, _ = w.Write([]byte(`{"Code":"Failed","Message":"` + marker + `"}`))
+		}
+	}))
+	defer server.Close()
+
+	for _, source := range []string{"aws_ssm", "aws_secretsmanager"} {
+		t.Run(source, func(t *testing.T) {
+			// No static credentials and no profile, so the service is the only
+			// source of credentials.
+			env := []string{
+				"AWS_REGION=us-east-1",
+				"AWS_ENDPOINT_URL=" + unreachableEndpoint,
+				"AWS_CONFIG_FILE=" + filepath.Join(t.TempDir(), "config"),
+				"AWS_SHARED_CREDENTIALS_FILE=" + filepath.Join(t.TempDir(), "credentials"),
+				"AWS_EC2_METADATA_SERVICE_ENDPOINT=" + server.URL,
+				"PATH=/usr/bin:/bin",
+			}
+			configJSON := fmt.Sprintf(`{"secrets":{"VALUE":{"source":%q,"ref":"/instance-metadata/value"}}}`, source)
+
+			stdout, stderr, err := runBinary(t, env, "fetch", "--config", configJSON)
+
+			require.Error(t, err)
+			assert.Contains(t, stderr, "could not get AWS credentials")
+			assert.NotContains(t, stderr, marker)
+			assert.Empty(t, stdout)
+		})
+	}
 }
 
 func TestIntegration_ExecWithSSM(t *testing.T) {

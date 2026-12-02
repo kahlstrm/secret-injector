@@ -358,3 +358,20 @@ func TestSecretsManagerResolver_FallbackFailureReturnsError(t *testing.T) {
 	assert.Contains(t, err.Error(), "fallback GetSecretValue failed")
 	assert.Contains(t, err.Error(), "batch error")
 }
+
+// The client the resolver builds must not repeat what a credential source
+// answered: the SDK's errors quote it.
+func TestSecretsManagerResolver_FromAWSConfigDropsCredentialErrorText(t *testing.T) {
+	const marker = "CREDENTIAL-SOURCE-MARKER"
+	cfg := aws.Config{
+		Region: "us-east-1",
+		Credentials: aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+			return aws.Credentials{}, errors.New("response: " + marker)
+		}),
+	}
+
+	_, err := NewResolverFromAWSConfig(cfg, nil).Resolve(context.Background(), []string{"s"})
+
+	require.ErrorContains(t, err, "could not get AWS credentials")
+	assert.NotContains(t, err.Error(), marker)
+}

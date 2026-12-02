@@ -276,3 +276,20 @@ func TestSSMResolver_FallbackFailureReturnsError(t *testing.T) {
 	assert.Contains(t, err.Error(), "fallback GetParameter failed")
 	assert.Contains(t, err.Error(), "batch error")
 }
+
+// The client the resolver builds must not repeat what a credential source
+// answered: the SDK's errors quote it.
+func TestSSMResolver_FromAWSConfigDropsCredentialErrorText(t *testing.T) {
+	const marker = "CREDENTIAL-SOURCE-MARKER"
+	cfg := aws.Config{
+		Region: "us-east-1",
+		Credentials: aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+			return aws.Credentials{}, errors.New("response: " + marker)
+		}),
+	}
+
+	_, err := NewResolverFromAWSConfig(cfg, nil).Resolve(t.Context(), []string{"/a"})
+
+	require.ErrorContains(t, err, "could not get AWS credentials")
+	assert.NotContains(t, err.Error(), marker)
+}

@@ -12,6 +12,8 @@ import (
 	awssecretsmanager "github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 	smtypes "github.com/aws/aws-sdk-go-v2/service/secretsmanager/types"
 	"github.com/aws/smithy-go"
+
+	awsconfig "github.com/kahlstrm/secret-injector/internal/aws/config"
 )
 
 type secretsManagerClient interface {
@@ -32,14 +34,22 @@ type Resolver struct {
 
 const secretsManagerBatchMax = 20
 
-// NewResolver creates a secrets manager resolver with an injected client.
+// NewResolver creates a secrets manager resolver with an injected client. The
+// client's errors are returned and printed as they are; only the client
+// NewResolverFromAWSConfig builds keeps what a credential source answered out
+// of them.
 func NewResolver(client secretsManagerClient, onWarning func(context.Context, string)) *Resolver {
 	return &Resolver{client: client, onWarning: onWarning}
 }
 
-// NewResolverFromAWSConfig constructs a secrets manager resolver from shared AWS SDK config.
+// NewResolverFromAWSConfig constructs a secrets manager resolver from shared
+// AWS SDK config. Its client's errors from getting credentials are safe to
+// print.
 func NewResolverFromAWSConfig(cfg aws.Config, onWarning func(context.Context, string)) *Resolver {
-	return &Resolver{client: awssecretsmanager.NewFromConfig(cfg), onWarning: onWarning}
+	client := awssecretsmanager.NewFromConfig(cfg, func(options *awssecretsmanager.Options) {
+		options.APIOptions = append(options.APIOptions, awsconfig.RedactCredentialErrors)
+	})
+	return &Resolver{client: client, onWarning: onWarning}
 }
 
 // Resolve resolves the requested secret refs. It prefers BatchGetSecretValue

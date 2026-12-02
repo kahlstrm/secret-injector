@@ -10,6 +10,8 @@ import (
 	awsssm "github.com/aws/aws-sdk-go-v2/service/ssm"
 	ssmtypes "github.com/aws/aws-sdk-go-v2/service/ssm/types"
 	"golang.org/x/sync/errgroup"
+
+	awsconfig "github.com/kahlstrm/secret-injector/internal/aws/config"
 )
 
 // ssmClient describes the subset of AWS SSM API we use.
@@ -36,14 +38,20 @@ const ssmBatchMax = 10
 const ssmBatchConcurrency = 4
 
 // NewResolver constructs an SSM resolver with an injected client.
-// onWarning is optional and may be nil.
+// onWarning is optional and may be nil. The client's errors are returned and
+// printed as they are; only the client NewResolverFromAWSConfig builds keeps
+// what a credential source answered out of them.
 func NewResolver(client ssmClient, onWarning func(context.Context, string)) *Resolver {
 	return &Resolver{client: client, onWarning: onWarning}
 }
 
-// NewResolverFromAWSConfig constructs an SSM resolver from shared AWS SDK config.
+// NewResolverFromAWSConfig constructs an SSM resolver from shared AWS SDK
+// config. Its client's errors from getting credentials are safe to print.
 func NewResolverFromAWSConfig(cfg aws.Config, onWarning func(context.Context, string)) *Resolver {
-	return &Resolver{client: awsssm.NewFromConfig(cfg), onWarning: onWarning}
+	client := awsssm.NewFromConfig(cfg, func(options *awsssm.Options) {
+		options.APIOptions = append(options.APIOptions, awsconfig.RedactCredentialErrors)
+	})
+	return &Resolver{client: client, onWarning: onWarning}
 }
 
 // Resolve implements batch-first secret resolution for SSM.
