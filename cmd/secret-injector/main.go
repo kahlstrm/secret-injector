@@ -179,6 +179,10 @@ func newExecCmd(
 		Name:  "keep-existing",
 		Usage: "keep variables already set to a non-empty value instead of resolving them",
 	}
+	unsetFlag := &cli.StringSliceFlag{
+		Name:  "unset",
+		Usage: "remove an inherited variable from the command's environment (repeatable)",
+	}
 	return &cli.Command{
 		Name:      "exec",
 		Usage:     "Load secrets and execute a command with them as environment variables",
@@ -187,7 +191,7 @@ func newExecCmd(
 		// CLI library keeps reading flags after it, so the command's own arguments
 		// could replace the injector's configuration.
 		StopOnNthArg: &execCommandArgs,
-		Flags:        slices.Concat([]cli.Flag{keepExistingFlag}, configFlags(), backendFlags()),
+		Flags:        slices.Concat([]cli.Flag{keepExistingFlag, unsetFlag}, configFlags(), backendFlags()),
 		Action: func(ctx context.Context, c *cli.Command) error {
 			args, err := commandArgs(c)
 			if err != nil {
@@ -197,13 +201,25 @@ func newExecCmd(
 				return errors.New("no command specified; usage: exec [flags] -- COMMAND [ARGS...]")
 			}
 
+			unset := c.StringSlice("unset")
+			if err := checkUnsetNames(unset); err != nil {
+				return err
+			}
+
 			registry := newRegistry(c)
 			cfg, err := loadConfigFromInput(c, config.WithSourceValidator(registry.ValidateSource))
 			if err != nil {
 				return err
 			}
 			if c.Bool("keep-existing") {
-				cfg.Secrets = withoutSetEnv(cfg.Secrets)
+				// A variable that is being removed is not an existing value to keep.
+				kept := withoutSetEnv(cfg.Secrets)
+				for _, name := range unset {
+					if entry, ok := cfg.Secrets[name]; ok {
+						kept[name] = entry
+					}
+				}
+				cfg.Secrets = kept
 			}
 
 			var secrets map[string]string
@@ -218,7 +234,12 @@ func newExecCmd(
 				return err
 			}
 
-			env := mergeEnv(os.Environ(), secrets)
+			inherited := withoutEnv(os.Environ(), unset)
+			warn := warnTo(c.Root().ErrWriter)
+			for _, name := range inheritedOptional(cfg.Secrets, secrets, inherited) {
+				warn(ctx, fmt.Sprintf("optional secret for %s was not found; the command keeps the inherited value of %s (pass --unset %s to remove it)", name, name, name))
+			}
+			env := mergeEnv(inherited, secrets)
 
 			binary, err := exec.LookPath(args[0])
 			if err != nil {

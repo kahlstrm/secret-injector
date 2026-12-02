@@ -258,6 +258,20 @@ API_KEY=local-value secret-injector exec --keep-existing -- ./myapp
 
 A kept variable is not looked up at all, so a local value works even when the remote secret does not exist or is not accessible. Unset and empty variables are still resolved, which lets a Docker Compose service forward an optional override as `API_KEY: ${OVERRIDE_API_KEY:-}`.
 
+The command inherits the rest of the environment unchanged, including the credentials secret-injector itself used. It can therefore read anything those credentials allow, not only the configured secrets. Pass `--unset NAME`, once per variable, to remove inherited variables before the command starts:
+
+```sh
+secret-injector exec \
+  --unset AWS_ACCESS_KEY_ID \
+  --unset AWS_SECRET_ACCESS_KEY \
+  --unset AWS_SESSION_TOKEN \
+  -- ./myapp
+```
+
+`--unset` applies to the inherited environment only: a secret resolved under the same name is still set, and `--keep-existing` does not keep a variable that is being removed. Credentials that do not come from environment variables, such as an instance role, remain reachable by the command.
+
+When an `optional` secret is not found and a variable of the same name is inherited with a non-empty value, the command sees the inherited value and secret-injector prints a warning. Add `--unset NAME` if the command should not receive a value from outside the secret store.
+
 ### Version
 
 ```sh

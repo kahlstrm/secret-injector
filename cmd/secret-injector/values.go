@@ -1,10 +1,13 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
+
+	"github.com/kahlstrm/secret-injector/pkg/config"
 )
 
 // checkEnvFormat rejects values the env format cannot carry. It prints one
@@ -38,4 +41,63 @@ func checkEnvValues(values map[string]string) error {
 		return nil
 	}
 	return fmt.Errorf("cannot use %s as an environment value: the value contains a NUL byte", strings.Join(names, ", "))
+}
+
+// checkUnsetNames rejects --unset arguments that cannot name a variable. The
+// error does not repeat the argument: a caller who writes NAME=VALUE by mistake
+// has put a value there that may be the secret they meant to remove.
+func checkUnsetNames(names []string) error {
+	for _, name := range names {
+		if name == "" || strings.ContainsAny(name, "=\x00") {
+			return errors.New("invalid --unset value: expected a variable name without \"=\"")
+		}
+	}
+	return nil
+}
+
+// withoutEnv returns the NAME=VALUE entries of current whose name is not listed.
+func withoutEnv(current []string, names []string) []string {
+	if len(names) == 0 {
+		return current
+	}
+	drop := make(map[string]struct{}, len(names))
+	for _, name := range names {
+		drop[name] = struct{}{}
+	}
+	kept := make([]string, 0, len(current))
+	for _, entry := range current {
+		name, _, _ := strings.Cut(entry, "=")
+		if _, ok := drop[name]; !ok {
+			kept = append(kept, entry)
+		}
+	}
+	return kept
+}
+
+// inheritedOptional lists, sorted, the optional secrets that were not resolved
+// while the inherited environment holds a non-empty value under their name. The
+// command sees that inherited value, which is not what the binding was meant to
+// deliver. Entries dropped by --keep-existing are not in configured.
+func inheritedOptional(configured config.Secrets, resolved map[string]string, inherited []string) []string {
+	set := make(map[string]struct{}, len(inherited))
+	for _, entry := range inherited {
+		if name, value, _ := strings.Cut(entry, "="); value != "" {
+			set[name] = struct{}{}
+		}
+	}
+
+	var names []string
+	for name, entry := range configured {
+		if !entry.Optional {
+			continue
+		}
+		if _, ok := resolved[name]; ok {
+			continue
+		}
+		if _, ok := set[name]; ok {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
 }
