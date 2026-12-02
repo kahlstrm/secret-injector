@@ -125,8 +125,12 @@ func valueWriter(format string) (func(io.Writer, map[string]string) error, error
 	}
 }
 
-// writeEnv prints raw KEY=VALUE lines, sorted by key.
+// writeEnv prints raw KEY=VALUE lines, sorted by key. It prints nothing when a
+// value cannot be carried on one line.
 func writeEnv(w io.Writer, values map[string]string) error {
+	if err := checkEnvFormat(values); err != nil {
+		return err
+	}
 	for _, k := range slices.Sorted(maps.Keys(values)) {
 		if _, err := fmt.Fprintf(w, "%s=%s\n", k, values[k]); err != nil {
 			return err

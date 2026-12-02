@@ -232,7 +232,7 @@ secret-injector fetch --format=json
 secret-injector fetch --format=export
 ```
 
-The default format is `env`. Use `export` rather than `env` when evaluating output in a shell:
+The default format is `env`. It prints values unquoted, one per line, so `fetch` fails rather than print a value that contains a line break; use `export` or `json` for multi-line secrets. Use `export` rather than `env` when evaluating output in a shell:
 
 ```sh
 eval "$(secret-injector fetch --format=export)"
