@@ -54,7 +54,7 @@ import any Google package; CI checks this.
 go test -run TestRegistry_ResolveAll_GroupsBySourceAndCallsOnce ./pkg/loader
 
 # Run with verbose output
-go test -v -run TestLoad_StructuredEntries ./pkg/config
+go test -v -run TestLoad_Errors ./pkg/config
 ```
 
 ### Integration Tests
