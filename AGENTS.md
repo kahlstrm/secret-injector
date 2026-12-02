@@ -38,6 +38,15 @@ secret-injector/
 | `make coverhtml` | Generate HTML coverage report |
 | `make itest` | Run integration tests (requires Docker) |
 
+### Backend Variants
+
+The default build links only the AWS backends. Google Secret Manager is gated
+behind the `gcp` build tag (see `docs/backend-variants.md`), so untagged commands
+do not compile or test its wiring. Pass `TAGS=gcp` to `make test`, `vet`, `lint`,
+`build`, or `itest` for that variant, and run both when touching `pkg/loader`,
+`pkg/config`, `cmd/secret-injector`, or `internal/gcp`. The default build must not
+import any Google package; CI checks this.
+
 ### Running a Single Test
 
 ```bash

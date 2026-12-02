@@ -6,9 +6,9 @@ Supported backends:
 
 - AWS Systems Manager Parameter Store (`aws_ssm`)
 - AWS Secrets Manager (`aws_secretsmanager`)
-- Google Secret Manager (`gcp_secretmanager`)
+- Google Secret Manager (`gcp_secretmanager`), in the `gcp` variant only
 
-All backends ship in one binary today. See [per-backend distribution](docs/backend-variants.md) for the proposed split into variants.
+The default build links only the AWS backends. Google Secret Manager ships in a separate `gcp` variant, so AWS-only users do not carry its dependencies. See [Variants](#variants).
 
 ## Quick Start
 
@@ -37,15 +37,33 @@ secret-injector exec --var STAGE=prod -- ./myapp
 
 ## Installation
 
+### Variants
+
+| Variant | Backends | Go build tags | Release archive | Container image tag |
+| --- | --- | --- | --- | --- |
+| default | `aws_ssm`, `aws_secretsmanager` | none | `secret-injector_<version>_<os>_<arch>.tar.gz` | `<version>`, `latest` |
+| `gcp` | the above plus `gcp_secretmanager` | `gcp` | `secret-injector-gcp_<version>_<os>_<arch>.tar.gz` | `<version>-gcp`, `latest-gcp` |
+
+Both variants install a binary named `secret-injector`. A config that names a backend the binary was not built with fails validation and lists the backends it does have:
+
+```
+unknown source "gcp_secretmanager": supported sources are 'aws_secretsmanager', 'aws_ssm'
+```
+
+The default variant also has no `--gcp-*` flags. See [per-backend distribution](docs/backend-variants.md) for the reasoning.
+
 ### Go
 
 ```sh
 go install github.com/kahlstrm/secret-injector/cmd/secret-injector@latest
+
+# With Google Secret Manager
+go install -tags gcp github.com/kahlstrm/secret-injector/cmd/secret-injector@latest
 ```
 
 ### Prebuilt Binaries
 
-Download archives and `checksums.txt` from [GitHub Releases](https://github.com/kahlstrm/secret-injector/releases). Release binaries are available for Linux and macOS on `amd64` and `arm64`.
+Download archives and `checksums.txt` from [GitHub Releases](https://github.com/kahlstrm/secret-injector/releases). Release binaries are available for Linux and macOS on `amd64` and `arm64`, in both [variants](#variants).
 
 ### Container Image
 
@@ -59,6 +77,8 @@ COPY --from=secret-injector /secret-injector /usr/local/bin/secret-injector
 ```
 
 Stable releases update `ghcr.io/kahlstrm/secret-injector:latest`. Use a version tag for reproducible builds. Prereleases do not update `latest`.
+
+For Google Secret Manager, use the `gcp` image tags: `ghcr.io/kahlstrm/secret-injector:<version>-gcp`, or `latest-gcp` for the newest stable release.
 
 ## Configuration
 
@@ -147,6 +167,8 @@ Flags take precedence over their environment variables. Without an injector-spec
 SSM parameters are requested with decryption enabled. Secrets Manager supports `SecretString`; binary secrets are rejected. Customer-managed KMS keys may also require `kms:Decrypt`.
 
 ### Google Secret Manager
+
+Requires the `gcp` [variant](#variants).
 
 ```yaml
 secrets:
@@ -269,6 +291,8 @@ make test     # Run unit tests
 make lint     # Run golangci-lint
 make itest    # Run integration tests with Docker
 ```
+
+These build and test the default variant. Add `TAGS=gcp` to any of them for the `gcp` variant, for example `make test TAGS=gcp`. CI runs both.
 
 See the [release runbook](docs/release.md) for release and artifact verification details. Concrete future work is tracked in [GitHub Issues](https://github.com/kahlstrm/secret-injector/issues).
 

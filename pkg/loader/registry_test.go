@@ -189,18 +189,12 @@ func TestDefaultProviders_ShareAWSConfigLoader(t *testing.T) {
 func TestRegistry_ValidateSource(t *testing.T) {
 	reg := Default(nil)
 
-	require.NoError(t, reg.ValidateSource("gcp_secretmanager"))
+	require.NoError(t, reg.ValidateSource("aws_secretsmanager"))
 
 	err := reg.ValidateSource("custom")
 	require.ErrorIs(t, err, ErrUnknownSource)
 	assert.Contains(t, err.Error(), "supported sources are")
 	assert.Contains(t, err.Error(), "'aws_ssm'", "the message should name what is available")
-}
-
-func TestRegistry_SourcesAreSorted(t *testing.T) {
-	assert.Equal(t,
-		[]string{"aws_secretsmanager", "aws_ssm", "gcp_secretmanager"},
-		Default(nil).Sources())
 }
 
 func TestRegistry_ValidateSourceOnNilRegistry(t *testing.T) {

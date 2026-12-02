@@ -169,12 +169,15 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GORELEASER_CURRENT_TAG: ${{ env.RELEASE_TAG }}
 
-      - name: Verify published image manifest
+      - name: Verify published image manifests
         run: |
-          image="ghcr.io/kahlstrm/secret-injector:${RELEASE_TAG#v}"
           expected='[["linux","amd64"],["linux","arm64"]]'
-          actual=$(docker buildx imagetools inspect --raw "$image" | jq -c '[.manifests[] | select(.platform.os != "unknown") | [.platform.os, .platform.architecture]] | sort')
-          if [[ "$actual" != "$expected" ]]; then
-            echo "Unexpected platforms for $image: $actual" >&2
-            exit 1
-          fi
+          for image in \
+            "ghcr.io/kahlstrm/secret-injector:${RELEASE_TAG#v}" \
+            "ghcr.io/kahlstrm/secret-injector:${RELEASE_TAG#v}-gcp"; do
+            actual=$(docker buildx imagetools inspect --raw "$image" | jq -c '[.manifests[] | select(.platform.os != "unknown") | [.platform.os, .platform.architecture]] | sort')
+            if [[ "$actual" != "$expected" ]]; then
+              echo "Unexpected platforms for $image: $actual" >&2
+              exit 1
+            fi
+          done

@@ -1,6 +1,9 @@
 # Per-backend distribution
 
-Status: proposed. Nothing here is implemented yet.
+Status: implemented for Google Secret Manager. The default build links only the
+AWS backends and the `gcp` build tag adds Google Secret Manager; releases publish
+both. The `secret-injector-all` variant is not built, since it would be identical
+to `gcp` while that is the only tagged backend.
 
 ## Why
 
@@ -107,10 +110,26 @@ to keep the artifact most people consume small.
 
 ## Current state
 
-Until this exists, all backends ship in one binary and the budget is set to 25 MiB
-to accommodate Google Secret Manager. That is a deliberate interim: the budget's
-purpose is to make dependency weight a conscious decision, and raising it records
-the decision rather than hiding it.
+The split is in place for the one backend that needs it:
 
-The first step is the build-tag split, which is useful on its own and does not
-require the release matrix to land at the same time.
+| variant | tags | linux/amd64 release binary | budget |
+| --- | --- | ---: | ---: |
+| `secret-injector` | none | 14.70 MiB | 20 MiB |
+| `secret-injector-gcp` | `gcp` | 21.98 MiB | 25 MiB |
+
+- `pkg/loader`, `pkg/config`, and `cmd/secret-injector` each pair a `//go:build gcp`
+  file with a `//go:build !gcp` one, so the provider, the fallback source list, and
+  the `--gcp-*` flags are present or absent together.
+- An untagged binary given a `gcp_secretmanager` config fails validation with
+  `unknown source "gcp_secretmanager": supported sources are 'aws_secretsmanager', 'aws_ssm'`.
+- GoReleaser builds both variants. Archives are `secret-injector_*` and
+  `secret-injector-gcp_*`; images are tagged `<version>` and `<version>-gcp`, with
+  `latest` and `latest-gcp` following stable releases.
+- CI runs vet, lint, unit tests, and integration tests under both tag sets, fails
+  if the default build's dependency graph contains a Google package, and enforces
+  the budgets above per variant.
+- `make` targets take `TAGS=gcp`. The Nix package builds the default variant;
+  override it with `tags = [ "gcp" ]` for Google Secret Manager.
+
+A further backend with a heavy SDK follows the same pattern: a tag, a pair of
+files in each of the three packages, a GoReleaser build, and a budget.

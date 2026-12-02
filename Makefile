@@ -14,6 +14,11 @@ VERSION ?= dev
 COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo none)
 DATE ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS ?= -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.date=$(DATE)
+# Backend build tags, comma-separated. Empty selects the default variant, which
+# links only the AWS backends; TAGS=gcp adds Google Secret Manager.
+TAGS ?=
+comma := ,
+ITEST_TAGS := integration$(if $(TAGS),$(comma)$(TAGS))
 
 help:
 	@echo "Targets:"
@@ -29,12 +34,15 @@ help:
 	@echo "  itest-v     Run integration tests with verbose output"
 	@echo "  release-dry-run  Build and verify a GoReleaser snapshot without publishing"
 	@echo "  verify-release-artifacts  Verify artifacts from an existing GoReleaser build"
+	@echo ""
+	@echo "Variables:"
+	@echo "  TAGS        Backend build tags for test, vet, lint, build, and itest (e.g. TAGS=gcp)"
 
 test:
-	go test $(PKG_ALL)
+	go test -tags=$(TAGS) $(PKG_ALL)
 
 coverage:
-	go test -covermode=atomic -coverprofile=coverage.out $(PKG_ALL)
+	go test -tags=$(TAGS) -covermode=atomic -coverprofile=coverage.out $(PKG_ALL)
 	@echo "Wrote coverage.out"
 
 coverhtml: coverage
@@ -42,27 +50,27 @@ coverhtml: coverage
 	@echo "Open coverage.html in your browser"
 
 lint:
-	$(GOLANGCI_LINT) run --build-tags=integration --timeout=5m
+	$(GOLANGCI_LINT) run --build-tags=$(ITEST_TAGS) --timeout=5m
 
 fmt:
 	go fmt $(PKG_ALL)
 
 vet:
-	go vet $(PKG_ALL)
+	go vet -tags=$(TAGS) $(PKG_ALL)
 
 tidy:
 	go mod tidy
 
 build: fmt vet
 	@mkdir -p $(BIN_DIR)
-	go build -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/$(BIN_NAME) $(CMD_DIR)
+	go build -tags=$(TAGS) -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/$(BIN_NAME) $(CMD_DIR)
 	@echo "Built $(BIN_DIR)/$(BIN_NAME)"
 
 itest:
-	go test -count=1 -tags=integration ./...
+	go test -count=1 -tags=$(ITEST_TAGS) ./...
 
 itest-v:
-	go test -count=1 -tags=integration -v ./...
+	go test -count=1 -tags=$(ITEST_TAGS) -v ./...
 
 release-dry-run:
 	$(GORELEASER) release --snapshot --clean --skip=publish

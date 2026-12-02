@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -33,7 +34,9 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	testBinary = filepath.Join(tmpDir, "secret-injector")
-	cmd := exec.Command("go", "build", "-o", testBinary, ".")
+	// Build the variant this test binary was compiled as, so the tests exercise
+	// the same backends they expect.
+	cmd := exec.Command("go", "build", "-tags", variantBuildTags, "-o", testBinary, ".")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "failed to build secret-injector: %v: %s\n", err, out)
 		_ = os.RemoveAll(tmpDir)
@@ -423,10 +426,11 @@ func TestIntegration_ExecWithTemplateRefs(t *testing.T) {
 // registered backend and reject anything else with the registry's own list.
 // Resolution never happens, so no backend credentials are involved.
 func TestIntegration_ValidateAcceptsEveryRegisteredBackend(t *testing.T) {
-	configJSON := `{"secrets":{` +
-		`"FROM_SSM":{"source":"aws_ssm","ref":"/validate/ssm"},` +
-		`"FROM_ASM":{"source":"aws_secretsmanager","ref":"validate/asm"},` +
-		`"FROM_GSM":{"source":"gcp_secretmanager","ref":"validate-gsm"}}}`
+	entries := make([]string, 0, len(variantSources))
+	for i, source := range variantSources {
+		entries = append(entries, fmt.Sprintf(`"SECRET_%d":{"source":%q,"ref":"validate-ref"}`, i, source))
+	}
+	configJSON := `{"secrets":{` + strings.Join(entries, ",") + `}}`
 
 	cmd := exec.Command(testBinary, "validate", "--config", configJSON)
 	var stderr bytes.Buffer
@@ -445,6 +449,7 @@ func TestIntegration_ValidateRejectsUnknownBackend(t *testing.T) {
 	require.Error(t, cmd.Run(), "validate should reject an unregistered source")
 	// "unknown source" is the registry's wording; pkg/config's own fallback says
 	// "unsupported source", so this fails if validation stops consulting the registry.
-	assert.Contains(t, stderr.String(), `unknown source "vault"`)
-	assert.Contains(t, stderr.String(), "gcp_secretmanager", "the message should list what is registered")
+	assert.Contains(t, stderr.String(),
+		`unknown source "vault": supported sources are '`+strings.Join(variantSources, "', '")+`'`,
+		"the message should list exactly what this variant registers")
 }

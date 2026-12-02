@@ -10,7 +10,6 @@ import (
 	awsconfig "github.com/kahlstrm/secret-injector/internal/aws/config"
 	awssecretsmanager "github.com/kahlstrm/secret-injector/internal/aws/secretsmanager"
 	awsssm "github.com/kahlstrm/secret-injector/internal/aws/ssm"
-	gcpsecretmanager "github.com/kahlstrm/secret-injector/internal/gcp/secretmanager"
 )
 
 // AWSOptions configures AWS resolution for the built-in providers.
@@ -19,16 +18,14 @@ type AWSOptions struct {
 	Region  string
 }
 
-// GCPOptions configures Google Secret Manager resolution.
+// GCPOptions configures Google Secret Manager resolution. The provider is linked
+// only into builds with the gcp tag; other builds ignore these options.
 type GCPOptions struct {
 	// Project qualifies bare secret refs. Full resource names ignore it.
 	Project string
 	// CredentialsFile overrides Application Default Credentials discovery.
 	CredentialsFile string
 }
-
-// ErrGCPProjectRequired indicates a bare secret ref was used without a project.
-var ErrGCPProjectRequired = gcpsecretmanager.ErrProjectRequired
 
 // ErrAWSRegionRequired indicates that configured AWS resolution has no region.
 var ErrAWSRegionRequired = awsconfig.ErrRegionRequired
@@ -89,7 +86,7 @@ func (p providerFunc) Build(ctx context.Context, onWarning WarningHandler) (Reso
 func defaultProviders(loadAWSConfig func(context.Context) (aws.Config, error), gcp GCPOptions) []Provider {
 	sharedAWSConfig := awsconfig.NewLoader(loadAWSConfig)
 
-	return []Provider{
+	providers := []Provider{
 		providerFunc{
 			source: "aws_ssm",
 			build: func(ctx context.Context, onWarning WarningHandler) (Resolver, error) {
@@ -110,16 +107,8 @@ func defaultProviders(loadAWSConfig func(context.Context) (aws.Config, error), g
 				return awssecretsmanager.NewResolverFromAWSConfig(cfg, onWarning), nil
 			},
 		},
-		providerFunc{
-			source: "gcp_secretmanager",
-			build: func(_ context.Context, onWarning WarningHandler) (Resolver, error) {
-				return gcpsecretmanager.NewResolverFromOptions(gcpsecretmanager.Options{
-					Project:         gcp.Project,
-					CredentialsFile: gcp.CredentialsFile,
-				}, onWarning), nil
-			},
-		},
 	}
+	return append(providers, gcpProviders(gcp)...)
 }
 
 // ValidateSource reports whether the registry can resolve the given source.

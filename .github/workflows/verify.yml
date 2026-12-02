@@ -18,9 +18,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      # 25 MiB, raised from 20 for Google Secret Manager's gRPC and protobuf
-      # dependencies. See docs/backend-variants.md.
-      BUDGET_BYTES: "26214400"
+      # One budget per variant; see docs/backend-variants.md. The default build
+      # links only the AWS backends and is held to 20 MiB. The gcp variant adds
+      # Google Secret Manager's gRPC and protobuf dependencies and gets 25 MiB.
+      BUDGET_BYTES: "20971520"
+      GCP_BUDGET_BYTES: "26214400"
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -40,18 +42,35 @@ jobs:
       - name: Run go vet
         run: make vet
 
+      - name: Run go vet (gcp variant)
+        run: make vet TAGS=gcp
+
       - name: Run unit tests
         run: make test
 
-      - name: Build release binary
+      - name: Run unit tests (gcp variant)
+        run: make test TAGS=gcp
+
+      # The size budget would miss a small stray import; this does not.
+      - name: Verify default build links no Google packages
+        run: |
+          if go list -deps ./cmd/secret-injector |
+            grep -E '^(cloud\.google\.com|google\.golang\.org|github\.com/googleapis)/'; then
+            echo "::error title=Default build links Google packages::Gate them behind the gcp build tag"
+            exit 1
+          fi
+
+      - name: Build release binaries
         run: |
           mkdir -p bin
-          GOOS=linux GOARCH=amd64 goreleaser build \
-            --single-target \
-            --snapshot \
-            --clean \
-            --id secret-injector \
-            --output "$PWD/bin/secret-injector"
+          for id in secret-injector secret-injector-gcp; do
+            GOOS=linux GOARCH=amd64 goreleaser build \
+              --single-target \
+              --snapshot \
+              --clean \
+              --id "$id" \
+              --output "$PWD/bin/$id"
+          done
 
       # Measurement only; the binary-budget job enforces it.
       - name: Measure release binary size
@@ -59,6 +78,8 @@ jobs:
           BASE_REF: ${{ github.event.repository.default_branch }}
         run: |
           head_size=$(stat -c %s bin/secret-injector)
+          gcp_size=$(stat -c %s bin/secret-injector-gcp)
+          gcp_display=$(awk -v bytes="$gcp_size" 'BEGIN { printf "%.2f MiB", bytes / 1048576 }')
           head_display=$(awk -v bytes="$head_size" 'BEGIN { printf "%.2f MiB", bytes / 1048576 }')
           budget_display=$(awk -v bytes="$BUDGET_BYTES" 'BEGIN { printf "%.2f MiB", bytes / 1048576 }')
           used_display=$(awk -v bytes="$head_size" -v budget="$BUDGET_BYTES" 'BEGIN { printf "%.0f%%", bytes * 100 / budget }')
@@ -102,6 +123,7 @@ jobs:
             else
               echo "| Size | $head_display |"
             fi
+            echo "| gcp variant | $gcp_display |"
           } >> "$GITHUB_STEP_SUMMARY"
           echo "::notice title=Release binary size::$notice"
 
@@ -109,7 +131,10 @@ jobs:
             --argjson base_size "$base_size" \
             --argjson head_size "$head_size" \
             --argjson budget_bytes "$BUDGET_BYTES" \
-            '{base_size: $base_size, head_size: $head_size, budget_bytes: $budget_bytes}' \
+            --argjson gcp_size "$gcp_size" \
+            --argjson gcp_budget_bytes "$GCP_BUDGET_BYTES" \
+            '{base_size: $base_size, head_size: $head_size, budget_bytes: $budget_bytes,
+              gcp_size: $gcp_size, gcp_budget_bytes: $gcp_budget_bytes}' \
             > "$RUNNER_TEMP/binary-size-report.json"
 
       - name: Upload binary-size report
@@ -138,28 +163,39 @@ jobs:
       # The release binary is a distribution artifact, commonly copied into
       # application images. The budget makes a dependency that no longer fits
       # a deliberate decision rather than a surprise found after release.
-      - name: Enforce release binary budget
+      - name: Enforce release binary budgets
         run: |
           report=binary-size-report/binary-size-report.json
-          size=$(jq -r '.head_size' "$report")
-          budget=$(jq -r '.budget_bytes' "$report")
-          size_display=$(awk -v bytes="$size" 'BEGIN { printf "%.2f MiB", bytes / 1048576 }')
-          budget_display=$(awk -v bytes="$budget" 'BEGIN { printf "%.2f MiB", bytes / 1048576 }')
-          used_display=$(awk -v bytes="$size" -v budget="$budget" 'BEGIN { printf "%.0f%%", bytes * 100 / budget }')
+          failed=0
 
           {
             echo '### Release binary budget'
             echo
-            echo '| Size | Budget | Used |'
-            echo '| ---: | ---: | ---: |'
-            echo "| $size_display | $budget_display | $used_display |"
+            echo '| Variant | Size | Budget | Used |'
+            echo '| --- | ---: | ---: | ---: |'
           } >> "$GITHUB_STEP_SUMMARY"
 
-          if [ "$size" -gt "$budget" ]; then
-            echo "::error title=Release binary budget exceeded::$size_display exceeds the $budget_display budget"
-            exit 1
-          fi
-          echo "::notice title=Release binary budget::$size_display of $budget_display ($used_display)"
+          enforce() {
+            variant=$1
+            size=$(jq -r ".$2" "$report")
+            budget=$(jq -r ".$3" "$report")
+            size_display=$(awk -v bytes="$size" 'BEGIN { printf "%.2f MiB", bytes / 1048576 }')
+            budget_display=$(awk -v bytes="$budget" 'BEGIN { printf "%.2f MiB", bytes / 1048576 }')
+            used_display=$(awk -v bytes="$size" -v budget="$budget" 'BEGIN { printf "%.0f%%", bytes * 100 / budget }')
+
+            echo "| $variant | $size_display | $budget_display | $used_display |" >> "$GITHUB_STEP_SUMMARY"
+
+            if [ "$size" -gt "$budget" ]; then
+              echo "::error title=Release binary budget exceeded::$variant is $size_display, over its $budget_display budget"
+              failed=1
+              return
+            fi
+            echo "::notice title=Release binary budget::$variant is $size_display of $budget_display ($used_display)"
+          }
+
+          enforce secret-injector head_size budget_bytes
+          enforce secret-injector-gcp gcp_size gcp_budget_bytes
+          exit "$failed"
 
   lint:
     name: Lint
@@ -180,6 +216,12 @@ jobs:
         with:
           version: v2.9.0
           args: --build-tags=integration --timeout=5m
+
+      - name: Run golangci-lint (gcp variant)
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.9.0
+          args: --build-tags=integration,gcp --timeout=5m
 
   nix-package:
     name: Nix Package
@@ -219,6 +261,9 @@ jobs:
 
       - name: Run integration tests
         run: make itest
+
+      - name: Run integration tests (gcp variant)
+        run: make itest TAGS=gcp
 
   docker-smoke:
     name: Docker Smoke Tests

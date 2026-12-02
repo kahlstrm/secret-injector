@@ -132,14 +132,18 @@ func isValidEnvName(name string) bool {
 
 // builtinSources is the fallback for callers using Load without a validator. The
 // commands pass the registry's own sources instead, so this is not what the CLI
-// enforces.
-var builtinSources = []string{"aws_ssm", "aws_secretsmanager", "gcp_secretmanager"}
+// enforces. Sources gated behind a build tag are listed only in builds that link
+// their backend.
+func builtinSources() []string {
+	return slices.Concat([]string{"aws_ssm", "aws_secretsmanager"}, gcpSources)
+}
 
 func defaultSourceValidator(source string) error {
-	if slices.Contains(builtinSources, source) {
+	sources := builtinSources()
+	if slices.Contains(sources, source) {
 		return nil
 	}
-	quoted := "'" + strings.Join(builtinSources, "', '") + "'"
+	quoted := "'" + strings.Join(sources, "', '") + "'"
 	return fmt.Errorf("unsupported source %q: supported sources are %s", source, quoted)
 }
 

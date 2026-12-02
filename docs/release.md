@@ -4,10 +4,11 @@
 
 - Versioning: SemVer tags in the form `vX.Y.Z`.
 - Prereleases: use SemVer prerelease tags (for example `v0.2.0-rc.1`).
-- Binary artifacts: `linux` and `darwin` on `amd64` and `arm64`.
+- Variants: every release publishes the default variant (AWS backends) and the `gcp` variant (adds Google Secret Manager). See [per-backend distribution](backend-variants.md).
+- Binary artifacts: `linux` and `darwin` on `amd64` and `arm64`, per variant. Archives are named `secret-injector_<version>_<os>_<arch>.tar.gz` and `secret-injector-gcp_<version>_<os>_<arch>.tar.gz`.
 - Build mode: release binaries are built with `CGO_ENABLED=0`.
-- Container artifacts: GHCR multi-arch image for `linux/amd64` and `linux/arm64`.
-- Container tags: every release publishes its version without the leading `v`; stable releases also update `latest`, while prereleases do not.
+- Container artifacts: GHCR multi-arch image for `linux/amd64` and `linux/arm64`, per variant.
+- Container tags: every release publishes its version without the leading `v`, and the same with a `-gcp` suffix for the `gcp` variant; stable releases also update `latest` and `latest-gcp`, while prereleases do not.
 - GitHub Releases: created as drafts and published after review.
 - Publication timing: GHCR images are published before the draft GitHub Release is manually published.
 
@@ -35,12 +36,12 @@ git push origin v0.1.0
 Tag pushes trigger `.github/workflows/release.yml`, which:
 
 - validates the tag format as SemVer,
-- reruns format, vet, lint, unit tests, and integration tests,
-- builds a non-publishing GoReleaser snapshot and validates its checksums, archive matrix and contents, Linux images on both architectures, build metadata consistency, and Docker `COPY --from` flow,
+- reruns format, vet, lint, unit tests, and integration tests for both variants,
+- builds a non-publishing GoReleaser snapshot and validates its checksums, each variant's archive matrix and contents, Linux images on both architectures, build metadata consistency, that only the `gcp` images accept a `gcp_secretmanager` source, and Docker `COPY --from` flow,
 - creates release binaries and `checksums.txt`,
-- publishes the versioned GHCR multi-arch image,
-- verifies that the published version tag contains `linux/amd64` and `linux/arm64`,
-- updates the GHCR `latest` tag for stable releases,
+- publishes the versioned GHCR multi-arch images,
+- verifies that the published version tags, default and `-gcp`, contain `linux/amd64` and `linux/arm64`,
+- updates the GHCR `latest` and `latest-gcp` tags for stable releases,
 - creates/updates a draft GitHub Release.
 
 The GitHub Release remains a draft until reviewed, but the GHCR images are available as soon as GoReleaser completes.
@@ -62,9 +63,11 @@ docker pull ghcr.io/kahlstrm/secret-injector:0.1.0
 docker run --rm ghcr.io/kahlstrm/secret-injector:0.1.0 --version
 docker pull ghcr.io/kahlstrm/secret-injector:latest
 docker run --rm ghcr.io/kahlstrm/secret-injector:latest --version
+docker pull ghcr.io/kahlstrm/secret-injector:0.1.0-gcp
+docker run --rm ghcr.io/kahlstrm/secret-injector:0.1.0-gcp --version
 ```
 
-4. For stable releases, verify that `latest` resolves to the released version.
+4. For stable releases, verify that `latest` and `latest-gcp` resolve to the released version.
 5. Verify copy-from flow with a local Docker build.
 
 ## If release fails
