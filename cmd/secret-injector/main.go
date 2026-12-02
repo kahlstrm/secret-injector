@@ -83,7 +83,7 @@ func fetchCmd() *cli.Command {
 				return fmt.Errorf("unknown format %q: must be env, json, or export", format)
 			}
 
-			registry := loader.DefaultWithOptions(warnToStderr, backendOptions(c))
+			registry := newDefaultRegistry(c)
 			cfg, err := loadConfigFromInput(c, config.WithSourceValidator(registry.ValidateSource))
 			if err != nil {
 				return err
@@ -115,9 +115,7 @@ func fetchCmd() *cli.Command {
 
 // execCmd returns the `exec` subcommand that loads secrets and executes a command.
 func execCmd() *cli.Command {
-	return newExecCmd(func(c *cli.Command) *loader.Registry {
-		return loader.DefaultWithOptions(warnToStderr, backendOptions(c))
-	}, syscall.Exec)
+	return newExecCmd(newDefaultRegistry, syscall.Exec)
 }
 
 // newExecCmd builds `exec` around the registry it resolves from and the call that
@@ -207,6 +205,12 @@ func validateCmd() *cli.Command {
 			return nil
 		},
 	}
+}
+
+// newDefaultRegistry builds the registry of built-in backends that a command's
+// backend flags configure.
+func newDefaultRegistry(c *cli.Command) *loader.Registry {
+	return loader.DefaultWithOptions(warnToStderr, backendOptions(c))
 }
 
 // loadConfigFromInput reads either --config or --config-file,
